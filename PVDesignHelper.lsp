@@ -876,14 +876,14 @@
 )
 
 ;; 按逆变器计划 ((name kw str-cnt) ...) 顺序切分 all-strs -> 返回与计划等长的组串分组列表
-(defun pv:slice-strings-by-plan (all-strs plan / rem groups it cnt grp)
-  (setq rem all-strs groups nil)
+(defun pv:slice-strings-by-plan (all-strs plan / rem-lst groups it cnt grp)
+  (setq rem-lst all-strs groups nil)
   (foreach it plan
     (setq cnt (nth 2 it) grp nil)
-    (while (and (> cnt 0) rem)
-      (setq grp (cons (car rem) grp)
-            rem (cdr rem)
-            cnt (1- cnt))
+    (while (and (> cnt 0) rem-lst)
+      (setq grp     (cons (car rem-lst) grp)
+            rem-lst (cdr rem-lst)
+            cnt     (1- cnt))
     )
     (setq groups (cons (reverse grp) groups))
   )
@@ -3340,7 +3340,7 @@
 ;; 按通道隔离顺序与指定各串块数列表 size-list 切分组串 -> (list all-strs rem-mods full-cnt cross-cnt)
 (defun pv:compute-strings-by-sizes (rows mod-dx mod-dy size-list str-mode corner
                                     / zone-bands ordered-bands b-idx z-band z-ord z it flat
-                                      rem strs sz cur k cross-cnt)
+                                      rem-lst strs sz cur k cross-cnt)
   (setq zone-bands    (pv:partition-rows-to-zones rows mod-dx mod-dy str-mode)
         ordered-bands (if (or (= corner "SW") (= corner "SE")) (reverse zone-bands) zone-bands)
         flat          nil
@@ -3359,15 +3359,15 @@
     )
     (setq b-idx (1+ b-idx))
   )
-  (setq rem (reverse flat) strs nil)
+  (setq rem-lst (reverse flat) strs nil)
   (foreach sz size-list
-    (if (and (> sz 0) (>= (length rem) sz))
+    (if (and (> sz 0) (>= (length rem-lst) sz))
       (progn
         (setq cur nil k 0)
         (while (< k sz)
-          (setq cur (cons (car rem) cur)
-                rem (cdr rem)
-                k   (1+ k))
+          (setq cur     (cons (car rem-lst) cur)
+                rem-lst (cdr rem-lst)
+                k       (1+ k))
         )
         (setq strs (cons (reverse cur) strs))
       )
@@ -3375,7 +3375,7 @@
   )
   (setq strs      (reverse strs)
         cross-cnt (pv:count-aisle-crossings strs mod-dx mod-dy))
-  (list strs rem (length strs) cross-cnt)
+  (list strs rem-lst (length strs) cross-cnt)
 )
 
 ;; 按自定义串长列表 size-list 优选主起串角并纠偏折回单串（与 pv:resolve-strings-with-auto-opt 同返回格式）
@@ -3826,7 +3826,7 @@
                                 sc sr ec er start-id end-id
                                 st-u-br st-v-br inv-u-br inv-v-br
                                 st-ul st-ur st-vb st-vt inv-ul inv-ur inv-vb inv-vt
-                                open new-open removed closed gmap pmap iter found
+                                open-lst new-open removed closed gmap pmap iter found
                                 best-item it cur-id cur-g cr cc cur-pt
                                 dirs d nr nc nb-id nb-pt in-ok seg-d seg-lo seg-hi
                                 is-chan is-exit-v is-exit-v2 is-exit-h is-inv-last hits-mod
@@ -3902,7 +3902,7 @@
         er (find-ci vs (cadr p-end))
         start-id (+ (* sr nu) sc)
         end-id   (+ (* er nu) ec)
-        open     (list (cons start-id 0.0))
+        open-lst (list (cons start-id 0.0))
         closed   nil
         gmap     (list (cons start-id 0.0))
         pmap     nil
@@ -3910,22 +3910,22 @@
         found    nil
         dirs     '((1 0) (-1 0) (0 1) (0 -1)))
 
-  (while (and open (not found) (< iter 450))
+  (while (and open-lst (not found) (< iter 450))
     (setq iter (1+ iter))
-    ;; open 元素为 (node-id . f-score)，唯一键免重复入队膨胀
-    (setq best-item (car open))
-    (foreach it (cdr open)
+    ;; open-lst 元素为 (node-id . f-score)，唯一键免重复入队膨胀
+    (setq best-item (car open-lst))
+    (foreach it (cdr open-lst)
       (if (< (cdr it) (cdr best-item)) (setq best-item it))
     )
     (setq new-open nil removed nil)
-    (foreach it open
+    (foreach it open-lst
       (if (and (not removed) (= (car it) (car best-item)))
         (setq removed T)
         (setq new-open (cons it new-open))
       )
     )
-    (setq open   new-open
-          cur-id (car best-item))
+    (setq open-lst new-open
+          cur-id   (car best-item))
     (if (= cur-id end-id)
       (setq found T)
       (if (not (member cur-id closed))
@@ -4031,10 +4031,10 @@
                                              (cons (cons nb-id cur-id) pmap))
                                   h-est    (* 0.99 (+ (abs (- (car p-end) (car nb-pt)))
                                                       (abs (- (cadr p-end) (cadr nb-pt)))))
-                                  old-open (assoc nb-id open)
-                                  open     (if old-open
-                                             (subst (cons nb-id (+ ng h-est)) old-open open)
-                                             (cons (cons nb-id (+ ng h-est)) open)))
+                                  old-open (assoc nb-id open-lst)
+                                  open-lst (if old-open
+                                             (subst (cons nb-id (+ ng h-est)) old-open open-lst)
+                                             (cons (cons nb-id (+ ng h-est)) open-lst)))
                           )
                         )
                       )
