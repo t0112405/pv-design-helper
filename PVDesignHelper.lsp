@@ -5151,19 +5151,113 @@
        (<= (nth 3 m1) (+ (nth 3 m2) 150.0)))
 )
 
-;; 极速单串起串方向调整：保持已优化的紧凑串形绝不破坏，只比选正向 vs 反向，使起串点(+)更靠近逆变器（提速 9 倍）
-(defun pv:orient-string-toward-inv (smods inv-l mod-dx mod-dy / p1 p2 d1 d2)
+;; 计算组串几何质心到逆变器局部坐标的曼哈顿距离
+(defun pv:string-centroid-dist (smods inv-l / su sv n m)
+  (if (or (null smods) (null inv-l))
+    1e30
+    (progn
+      (setq su 0.0 sv 0.0 n (length smods))
+      (foreach m smods
+        (setq su (+ su (nth 3 m))
+              sv (+ sv (nth 4 m)))
+      )
+      (+ (abs (- (/ su n) (car inv-l)))
+         (abs (- (/ sv n) (cadr inv-l))))
+    )
+  )
+)
+
+;; 极速保形多角起串朝向引擎：
+;; - 单排/单列直线串（方案A）：保持相邻直连，O(1) 比选正/反两端，使起串点(+)落在离逆变器更近一端；
+;; - 双排/多排紧凑块：在严格不劣化跨通道/跳接/折回指标(pv:metric-not-worse-p)的前提下，
+;;   比选各角开口方向（如双排 U 块西开口 vs 东开口、多排/竖条四角），
+;;   第一优先最小化双端汇流总距 dist(+,inv)+dist(-,inv)，第二优先强制起串点(+)落在距逆变器更近一端。
+(defun pv:orient-string-toward-inv (smods inv-l mod-dx mod-dy
+                                    / u0 u1 v0 v1 m u v p1 p2 d1 d2
+                                      best-s best-tot best-d1 base-m
+                                      s-rows s-cols try-rows-p try-cols-p
+                                      c r-ord c-ord cand cm cp1 cp2 cd1 cd2 ctot try-cand)
+  (defun try-cand (raw-c check-m-p / cc cp-a cp-b ca cb csum cm-v)
+    (if (and raw-c (= (length raw-c) (length smods)))
+      (progn
+        ;; 1) 极性归一化：对同一串形，始终将距逆变器更近的一端设为起串点(+)
+        (setq cp-a (car raw-c)
+              cp-b (last raw-c)
+              ca   (+ (abs (- (nth 3 cp-a) (car inv-l))) (abs (- (nth 4 cp-a) (cadr inv-l))))
+              cb   (+ (abs (- (nth 3 cp-b) (car inv-l))) (abs (- (nth 4 cp-b) (cadr inv-l)))))
+        (if (< (+ cb 10.0) ca)
+          (setq cc (reverse raw-c) csum (+ ca cb) ca cb)
+          (setq cc raw-c           csum (+ ca cb))
+        )
+        ;; 2) 仅当距离更优（双端总距更短，或总距持平时 + 端更近）时再校核走线指标，节省大量计算
+        (if (or (< (+ csum 10.0) best-tot)
+                (and (<= (abs (- csum best-tot)) 10.0) (< (+ ca 10.0) best-d1)))
+          (progn
+            (if check-m-p
+              (setq cm-v (pv:string-wire-metrics cc mod-dx mod-dy))
+              (setq cm-v base-m)
+            )
+            (if (or (not check-m-p) (pv:metric-not-worse-p cm-v base-m))
+              (setq best-s   cc
+                    best-tot csum
+                    best-d1  ca)
+            )
+          )
+        )
+      )
+    )
+  )
+
   (if (or (null inv-l) (<= (length smods) 1))
     smods
     (progn
+      ;; 先以当前串形的正/反方向作为基准（保证至少满足 + 端更近逆变器）
       (setq p1 (car smods)
             p2 (last smods)
             d1 (+ (abs (- (nth 3 p1) (car inv-l))) (abs (- (nth 4 p1) (cadr inv-l))))
             d2 (+ (abs (- (nth 3 p2) (car inv-l))) (abs (- (nth 4 p2) (cadr inv-l)))))
       (if (< (+ d2 10.0) d1)
-        (reverse smods)
-        smods
+        (setq best-s (reverse smods) best-tot (+ d1 d2) best-d1 d2)
+        (setq best-s smods           best-tot (+ d1 d2) best-d1 d1)
       )
+
+      ;; 统计本串 2D 跨度：单排或单列直接返回（方案A：保持相邻直连，O(1) 零多余开销）
+      (setq u0 1e30 u1 -1e30 v0 1e30 v1 -1e30)
+      (foreach m smods
+        (setq u (nth 3 m) v (nth 4 m))
+        (if (< u u0) (setq u0 u))
+        (if (> u u1) (setq u1 u))
+        (if (< v v0) (setq v0 v))
+        (if (> v v1) (setq v1 v))
+      )
+      (if (and (> (- u1 u0) (* 0.45 mod-dx))
+               (> (- v1 v0) (* 0.45 mod-dy)))
+        (progn
+          (setq base-m     (pv:string-wire-metrics best-s mod-dx mod-dy)
+                s-rows     (pv:group-smods-axis smods (* 0.45 mod-dy) T)
+                s-cols     (pv:group-smods-axis smods (* 0.45 mod-dx) nil)
+                ;; 剪枝：若当前已是 0跨通道/0跳接 的紧凑块，跳过明显折回过多的另一轴方向
+                try-rows-p (or (> (nth 0 base-m) 0) (> (nth 1 base-m) 0)
+                               (<= (length s-rows) (+ (nth 2 base-m) 2)))
+                try-cols-p (or (> (nth 0 base-m) 0) (> (nth 1 base-m) 0)
+                               (<= (length s-cols) (+ (nth 2 base-m) 2))))
+          (if try-rows-p
+            (foreach c '("NW" "NE" "SW" "SE")
+              (setq r-ord (if (or (= c "SW") (= c "SE")) (reverse s-rows) s-rows)
+                    cand  (pv:stitch-groups-nearest r-ord (or (= c "NE") (= c "SE"))))
+              (try-cand cand T)
+            )
+          )
+          (if try-cols-p
+            (foreach c '("NW" "NE" "SW" "SE")
+              (setq c-ord (if (or (= c "NE") (= c "SE")) (reverse s-cols) s-cols)
+                    cand  (pv:stitch-groups-nearest c-ord (or (= c "SW") (= c "SE"))))
+              (try-cand cand T)
+            )
+          )
+        )
+      )
+      best-s
     )
   )
 )
@@ -5363,8 +5457,8 @@
         (setq il (nth k inv-ls)
               g-sorted (pv:merge-sort (reverse grp)
                          '(lambda (s1 s2)
-                            (< (+ (abs (- (nth 3 (car s1)) (car il))) (abs (- (nth 4 (car s1)) (cadr il))))
-                               (+ (abs (- (nth 3 (car s2)) (car il))) (abs (- (nth 4 (car s2)) (cadr il)))))))
+                            (< (pv:string-centroid-dist s1 il)
+                               (pv:string-centroid-dist s2 il))))
               groups-vec (pv:replace-nth groups-vec k g-sorted))
       )
       (list new-strs groups-vec)
@@ -7188,6 +7282,7 @@
                      res-pos res-neg c-pos c-neg route-pos route-neg best-route route-w
                      all-hr-routes fb-cnt comp-ok-cnt comp-tot-cnt max-cables tray-info actual-calc-items calc-ins-pt calc-params
                      str-slabs-all cur-other-slabs flat-s-idx ortho-res str-cross-other-cnt str-cross-sids s-row s-it g-s s-has-jump s-prev s-cur
+                     orient-opt-cnt orient-saved-m d-before d-after p-old-s
                      jinfo jump-len-m jump-cnt ded-pos-m ded-neg-m
                      plan-pos-m plan-neg-m lead-pos-m lead-neg-m lead-tot-m
                      vdrop-pct max-vdrop inv-max-vd over-vd-list vd-item v6-pct
@@ -7505,6 +7600,8 @@
                 comp-tot-cnt        0
                 str-cross-other-cnt 0
                 str-cross-sids      nil
+                orient-opt-cnt      0
+                orient-saved-m      0.0
                 max-vdrop           0.0
                 over-vd-list      nil
                 ded-pos-m         (/ (max 0.0 (- *PV-CABLE-POS* (* 0.5 *PV-CABLE-BEND*))) 1000.0)
@@ -7561,9 +7658,24 @@
             )
 
             (foreach smods cur-grp
-              ;; 极速单串朝向调整（正向 vs 反向，保持紧致块形同时让 + 极更靠近逆变器）
+              ;; 保形多角起串朝向调整（双排/多排翻转开口朝向逆变器 + 正极(+)贴近逆变器；单排按方案A保直连取近端）
               (if inv-l
-                (setq smods (pv:orient-string-toward-inv smods inv-l mod-dx mod-dy))
+                (progn
+                  (setq p-old-s  (car smods)
+                        d-before (+ (abs (- (nth 3 (car smods)) (car inv-l)))
+                                    (abs (- (nth 4 (car smods)) (cadr inv-l)))
+                                    (abs (- (nth 3 (last smods)) (car inv-l)))
+                                    (abs (- (nth 4 (last smods)) (cadr inv-l))))
+                        smods    (pv:orient-string-toward-inv smods inv-l mod-dx mod-dy)
+                        d-after  (+ (abs (- (nth 3 (car smods)) (car inv-l)))
+                                    (abs (- (nth 4 (car smods)) (cadr inv-l)))
+                                    (abs (- (nth 3 (last smods)) (car inv-l)))
+                                    (abs (- (nth 4 (last smods)) (cadr inv-l)))))
+                  (if (or (not (equal (car smods) p-old-s)) (< (+ d-after 10.0) d-before))
+                    (setq orient-opt-cnt (1+ orient-opt-cnt)
+                          orient-saved-m (+ orient-saved-m (/ (max 0.0 (- d-before d-after)) 1000.0)))
+                  )
+                )
               )
               ;; 仅当本串存在非紧邻跳接时，汇总其余各串矩形块用于避让，常规连续串零开销
               (setq s-has-jump nil cur-other-slabs nil)
@@ -7846,6 +7958,13 @@
                          (if (= str-cross-other-cnt 0)
                            "（全部组串走线均未穿过其他组串组件）"
                            "（孤立跨区跳接，可按需微调对应组串）")))
+          (if (and inv-pts (> orient-opt-cnt 0))
+            (princ (strcat "\n  [起串朝向优化] 已调整 " (itoa orient-opt-cnt)
+                           " 串开口/起串角朝向所属逆变器"
+                           (if (> orient-saved-m 0.05)
+                             (strcat "，缩短双极汇流直线距约 " (rtos orient-saved-m 2 1) " m")
+                             "（起串点(+)均已对齐近端）")))
+          )
           (if (> comp-tot-cnt 0)
             (princ (strcat "\n  [通道校核] " (itoa comp-ok-cnt) "/" (itoa comp-tot-cnt)
                            " 根汇流线已严格沿通道/排缝走线"
