@@ -1,0 +1,6 @@
+# Only track PVDesignHelper project files in this shared cadlisp workspace
+*
+!/.gitignore
+!/README.md
+!/PVDesignHelper.lsp
+!/PVDesignHelper.dcl
