@@ -2072,16 +2072,91 @@
   (entmake ed)
 )
 
-(defun pv:draw-polarity-mark (pt sym rad ang / col)
-  (setq col (if (= sym "+") 1 5)) ; 红=+ 蓝=-
-  (entmake
-    (list '(0 . "CIRCLE")
-          '(8 . "PV_LABEL")
-          (cons 62 col)
-          (cons 10 (list (car pt) (cadr pt) 0.0))
-          (cons 40 rad))
+;; 将文字旋转角归一化为始终正立可读角度 (-90° ~ +90°]，杜绝倾斜屋面文字倒置
+(defun pv:upright-angle (ang / a two-pi)
+  (setq two-pi (* 2.0 pi)
+        a      (rem ang two-pi))
+  (if (< a 0.0) (setq a (+ a two-pi)))
+  (if (and (> a (+ (* 0.5 pi) 1e-4))
+           (<= a (+ (* 1.5 pi) 1e-4)))
+    (setq a (rem (+ a pi) two-pi))
   )
-  (pv:draw-text pt sym (* rad 1.35) ang "PV_LABEL" col)
+  a
+)
+
+;; 绘制原生带绘图区/打印背景遮罩的 MTEXT（随黑底/白纸自动隐形遮罩，移动时遮罩自动跟随，返回图元名）
+;; attach: 1=左上, 4=左中, 5=正中(默认), 6=右中
+(defun pv:draw-mtext-masked (pt str h ang layer color-override attach xdata-pairs / a ed)
+  (if xdata-pairs (regapp "PVHELPER"))
+  (setq a (pv:upright-angle ang))
+  (setq ed
+    (append
+      (list '(0 . "MTEXT")
+            '(100 . "AcDbEntity")
+            (cons 8 layer))
+      (if color-override (list (cons 62 color-override)) nil)
+      (list '(100 . "AcDbMText")
+            (cons 10 (list (car pt) (cadr pt) 0.0))
+            (cons 40 h)
+            '(41 . 0.0)
+            (cons 71 (if attach attach 5))
+            '(72 . 5)
+            (cons 1 str)
+            (cons 50 a)
+            '(90 . 3)
+            '(63 . 256)
+            '(45 . 1.18)
+            '(441 . 0))
+      (if xdata-pairs
+        (list (list -3 (cons "PVHELPER" xdata-pairs)))
+        nil)
+    )
+  )
+  (entmakex ed)
+)
+
+;; 绘制带恒定线宽的醒目逆变器圆标（2 顶点 bulge=1.0 闭合多段线真圆，缩放全图亦清晰醒目，返回图元名）
+(defun pv:draw-inv-circle-xdata (pt rad lw layer color-override xdata-pairs / x y ed)
+  (if xdata-pairs (regapp "PVHELPER"))
+  (setq x (car pt) y (cadr pt))
+  (setq ed
+    (append
+      (list '(0 . "LWPOLYLINE")
+            '(100 . "AcDbEntity")
+            (cons 8 layer))
+      (if color-override (list (cons 62 color-override)) nil)
+      (list '(100 . "AcDbPolyline")
+            '(90 . 2)
+            '(70 . 1)
+            (cons 43 lw)
+            (cons 10 (list (- x rad) y))
+            '(42 . 1.0)
+            (cons 10 (list (+ x rad) y))
+            '(42 . 1.0))
+      (if xdata-pairs
+        (list (list -3 (cons "PVHELPER" xdata-pairs)))
+        nil)
+    )
+  )
+  (entmakex ed)
+)
+
+;; 绘制正负极(+/-)标记圆圈与带背景遮罩符号，返回 (list circle-ent text-ent) 便于统一置顶
+(defun pv:draw-polarity-mark (pt sym rad ang / col ce te)
+  (setq col (if (= sym "+") 1 5)) ; 红=+ 蓝=-
+  (setq ce
+    (entmakex
+      (list '(0 . "CIRCLE")
+            '(100 . "AcDbEntity")
+            '(8 . "PV_LABEL")
+            (cons 62 col)
+            '(100 . "AcDbCircle")
+            (cons 10 (list (car pt) (cadr pt) 0.0))
+            (cons 40 rad))
+    )
+  )
+  (setq te (pv:draw-mtext-masked pt sym (* rad 1.32) ang "PV_LABEL" col 5 nil))
+  (list ce te)
 )
 
 ;; 估算组件块的尺寸（用于自动行归类容差与标注字高）
@@ -4466,9 +4541,11 @@
                        (pv:lookup-chan-hw chan-v-hw (cadr a))
                        (pv:lookup-chan-hw chan-u-hw (car a))))
           (cond
-            ;; 若末段是非通道竖直短接入段，直接对准端子 X 坐标，各路电缆从横向通道平行垂直入端不重叠
+            ;; 若末段是非通道短接入段，直接对准圆周端子坐标，各路电缆平行直交收口于逆变器圆边不穿圆心
             ((and (= i (- n 2)) (not is-h) (null chw))
              (setq s0 (- (car term-l) (car a))))
+            ((and (= i (- n 2)) is-h (null chw))
+             (setq s0 (- (cadr term-l) (cadr a))))
             ((or (= i 0) (null chw) (< (abs d) 1e-3))
              (setq s0 0.0))
             ((and (> max-req-half chw) (> max-req-half 1e-3))
@@ -4839,22 +4916,31 @@
         )
         (if hit
           (progn
-            (if (member lyr '("PV_INVERTER" "PV_DC_POS" "PV_DC_NEG" "PV_INVERTER_LINE"))
-              (setq hr-cnt (1+ hr-cnt))
-              (progn
-                (setq str-cnt (1+ str-cnt)
-                      app-xd  (pv:get-pv-xdata e))
-                (if (and app-xd (>= (length app-xd) 6))
-                  (progn
-                    (setq inv-nm (cdr (nth 5 app-xd)))
-                    (if (and inv-nm (/= inv-nm "") (/= inv-nm "-"))
-                      (progn
-                        (if (not (member inv-nm inv-names)) (setq inv-names (cons inv-nm inv-names)))
-                        (if (not (member inv-nm str-inv-names)) (setq str-inv-names (cons inv-nm str-inv-names)))
-                      )
-                    )
-                  )
-                )
+            (setq app-xd (pv:get-pv-xdata e)
+                  xd0    (if (and app-xd (>= (length app-xd) 1)) (cdr (nth 0 app-xd)) nil)
+                  xd1    (if (and app-xd (>= (length app-xd) 2)) (cdr (nth 1 app-xd)) nil))
+            (cond
+              ;; 新版加粗逆变器圆标 (LWPOLYLINE + INV_ICON XDATA) 计入逆变器台数，不误算作汇流线
+              ((and (= lyr "PV_INVERTER") (= xd0 "INV_ICON"))
+               (setq inv-nm (if (and xd1 (/= xd1 "")) xd1 (strcat "@INVP_" (itoa i))))
+               (if (not (member inv-nm inv-names)) (setq inv-names (cons inv-nm inv-names)))
+              )
+              ((member lyr '("PV_INVERTER" "PV_DC_POS" "PV_DC_NEG" "PV_INVERTER_LINE"))
+               (setq hr-cnt (1+ hr-cnt))
+              )
+              (T
+               (setq str-cnt (1+ str-cnt))
+               (if (and app-xd (>= (length app-xd) 6))
+                 (progn
+                   (setq inv-nm (cdr (nth 5 app-xd)))
+                   (if (and inv-nm (/= inv-nm "") (/= inv-nm "-"))
+                     (progn
+                       (if (not (member inv-nm inv-names)) (setq inv-names (cons inv-nm inv-names)))
+                       (if (not (member inv-nm str-inv-names)) (setq str-inv-names (cons inv-nm str-inv-names)))
+                     )
+                   )
+                 )
+               )
               )
             )
           )
@@ -4938,7 +5024,7 @@
   (setq cnt 0 del-inv-pts nil del-inv-names nil)
 
   ;; 第 1 遍：清理本区域内的组串线与汇流线（正/负极双图层及单线示意层），并收集归属逆变器名称与端点
-  (setq ss (ssget "_X" '((0 . "LWPOLYLINE") (8 . "PV_STRING_A,PV_STRING_B,PV_STRING_C,PV_STRING_D,PV_INVERTER,PV_DC_POS,PV_DC_NEG,PV_INVERTER_LINE"))))
+  (setq ss (ssget "_X" '((0 . "LWPOLYLINE") (8 . "PV_STRING_A,PV_STRING_B,PV_STRING_C,PV_STRING_D,PV_DC_POS,PV_DC_NEG,PV_INVERTER_LINE"))))
   (if ss
     (progn
       (setq n (sslength ss) i 0)
@@ -4964,7 +5050,7 @@
                 )
               )
             )
-            (if (member lyr '("PV_INVERTER" "PV_DC_POS" "PV_DC_NEG" "PV_INVERTER_LINE"))
+            (if (member lyr '("PV_DC_POS" "PV_DC_NEG" "PV_INVERTER_LINE"))
               (setq del-inv-pts (cons (car pts) (cons (last pts) del-inv-pts)))
             )
             (if (entdel e) (setq cnt (1+ cnt)))
@@ -4975,24 +5061,51 @@
     )
   )
 
-  ;; 第 2 遍：清理本区域对应的分区概览框外框多段线 (PV_LABEL)
-  (setq ss (ssget "_X" '((0 . "LWPOLYLINE") (8 . "PV_LABEL"))))
+  ;; 第 2 遍：清理本区域对应的分区概览框/标牌外框 (PV_LABEL) 与加粗逆变器圆标/旧版汇流线 (PV_INVERTER)
+  (setq ss (ssget "_X" '((0 . "LWPOLYLINE") (8 . "PV_LABEL,PV_INVERTER"))))
   (if ss
     (progn
       (setq n (sslength ss) i 0)
       (while (< i n)
         (setq e      (ssname ss i)
+              ed     (entget e)
+              lyr    (cdr (assoc 8 ed))
               pts    (pv:get-lwpoly-pts e)
               app-xd (pv:get-pv-xdata e)
               xd0    (if (and app-xd (>= (length app-xd) 1)) (cdr (nth 0 app-xd)) nil)
               xd1    (if (and app-xd (>= (length app-xd) 2)) (cdr (nth 1 app-xd)) nil)
               hit    nil)
-        (if (and (= xd0 "AREA_NOTE") xd1 (member xd1 del-inv-names))
-          (setq hit T)
-        )
-        (if (not hit)
-          (foreach p pts
-            (if (and (not hit) (in-note-area-p p)) (setq hit T))
+        (cond
+          ((= lyr "PV_INVERTER")
+           (if (and (= xd0 "INV_ICON") xd1 (member xd1 del-inv-names))
+             (setq hit T)
+           )
+           (if (not hit)
+             (foreach p pts
+               (if (and (not hit) (in-area-p p)) (setq hit T))
+             )
+           )
+           (if (and (not hit) del-inv-pts)
+             (foreach p pts
+               (foreach near-del del-inv-pts
+                 (if (and (not hit)
+                          (< (distance (list (car p) (cadr p)) (list (car near-del) (cadr near-del)))
+                             (* mark-r 6.5)))
+                   (setq hit T)
+                 )
+               )
+             )
+           )
+          )
+          (T ; PV_LABEL 外框（概览框与逆变器汇总标牌框）
+           (if (and (= xd0 "AREA_NOTE") xd1 (member xd1 del-inv-names))
+             (setq hit T)
+           )
+           (if (not hit)
+             (foreach p pts
+               (if (and (not hit) (in-note-area-p p)) (setq hit T))
+             )
+           )
           )
         )
         (if hit
@@ -5003,8 +5116,8 @@
     )
   )
 
-  ;; 第 3 遍：清理本区域内的正负极圆/文字、组串编号、概览文字及归属逆变器圆标/名称/功率
-  (setq ss (ssget "_X" '((0 . "CIRCLE,TEXT") (8 . "PV_LABEL,PV_INVERTER"))))
+  ;; 第 3 遍：清理本区域内的正负极圆/文字、组串编号、概览/标牌文字及归属逆变器圆标/名称/功率（兼容 TEXT 与 MTEXT）
+  (setq ss (ssget "_X" '((0 . "CIRCLE,TEXT,MTEXT") (8 . "PV_LABEL,PV_INVERTER"))))
   (if ss
     (progn
       (setq n (sslength ss) i 0)
@@ -5019,7 +5132,7 @@
               txt-val (if (assoc 1 ed) (cdr (assoc 1 ed)) "")
               hit     nil)
 
-        ;; 1) 任意有效参考点（含居中文字组码 11）落在区域内即命中
+        ;; 1) 任意有效参考点（含居中文字组码 11 与 MTEXT 插入点 10）落在区域内即命中
         (foreach rp ref-pts
           (if (and (not hit) (in-area-p rp)) (setq hit T))
         )
@@ -5047,7 +5160,7 @@
           )
         )
 
-        ;; 3) PV_LABEL 图层分区概览框文字：按 XDATA 或上方概览区命中
+        ;; 3) PV_LABEL 图层分区概览框与逆变器汇总标牌文字：按 XDATA 或上方概览区命中
         (if (and (not hit) (= lyr "PV_LABEL"))
           (progn
             (if (and (= xd0 "AREA_NOTE") xd1 (member xd1 del-inv-names))
@@ -5055,7 +5168,7 @@
             )
             (if (and (not hit)
                      (or (= xd0 "AREA_NOTE")
-                         (wcmatch txt-val "光伏*,组件:*,容量:*")))
+                         (wcmatch txt-val "光伏*,组件:*,容量:*,逆变器*")))
               (foreach rp ref-pts
                 (if (and (not hit) (in-note-area-p rp)) (setq hit T))
               )
@@ -5073,9 +5186,39 @@
   cnt
 )
 
-;; 优选组串编号标注位置：寻找最长水平直段中点并沿垂直方向微错开，避免压住组串线与折角
-(defun pv:find-best-label-pos (smods ang mod-min txt-h global-s-idx
-                               / best-run cur-run prev it mid-it u v off)
+;; 按汇流路径末端实际来向，计算逆变器圆周外缘接入端子点（杜绝汇流线穿进圆心压住编号！）
+;; 返回局部坐标 (u v)，精确落在半径 inv-rad 的圆周来向侧，正极/负极分居两侧有序排开
+(defun pv:calc-inv-rim-term (c-route inv-l inv-rad slot is-pos-p
+                             / iu iv n prev du dv spread off chord)
+  (setq iu (car inv-l)
+        iv (cadr inv-l)
+        n  (length c-route))
+  (if (or (< n 2) (<= inv-rad 1e-3))
+    inv-l
+    (progn
+      (setq prev   (nth (- n 2) c-route)
+            du     (- iu (car prev))
+            dv     (- iv (cadr prev))
+            ;; 正极分布在一侧 [-0.76R, -0.10R]，负极分布在另一侧 [+0.10R, +0.76R]
+            spread (if is-pos-p
+                     (max (* -0.76 inv-rad) (min (* -0.10 inv-rad) (+ (* -0.42 inv-rad) (* slot (* 0.08 inv-rad)))))
+                     (max (* 0.10 inv-rad)  (min (* 0.76 inv-rad)  (+ (* 0.42 inv-rad)  (* slot (* 0.08 inv-rad)))))))
+      (setq chord (sqrt (max 0.0 (- (* inv-rad inv-rad) (* spread spread)))))
+      (if (>= (abs dv) (abs du))
+        ;; 竖向进线：从南来止于南圆周，从北来止于北圆周
+        (list (+ iu spread) (if (>= dv 0.0) (- iv chord) (+ iv chord)))
+        ;; 横向进线：从西来止于西圆周，从东来止于东圆周
+        (list (if (>= du 0.0) (- iu chord) (+ iu chord)) (+ iv spread))
+      )
+    )
+  )
+)
+
+;; 优选组串编号标注位置（防互压微调版）：寻找最长水平直段中点，结合已放置文字框自动微移错开，避免相邻标签互压
+;; 返回: (list world-pt updated-placed-boxes)
+(defun pv:find-best-label-pos-nonoverlap (smods ang mod-dx mod-min txt-h global-s-idx lbl-str placed-boxes
+                                          / best-run cur-run prev it mid-it u v off hw hh
+                                            cands chosen cand cu cv hit b bu bv bhw bhh)
   (setq best-run nil cur-run (list (car smods)) prev (car smods))
   (foreach it (cdr smods)
     (if (<= (abs (- (nth 4 it) (nth 4 prev))) (* 0.35 mod-min))
@@ -5092,19 +5235,204 @@
         mid-it   (nth (/ (length best-run) 2) best-run)
         u        (nth 3 mid-it)
         v        (nth 4 mid-it)
-        ;; 奇偶串上下微错开，远离粗组串中线与邻串文字
-        off      (* txt-h (if (= (rem global-s-idx 2) 0) 0.78 -0.78)))
-  (pv:l2w (list u (+ v off)) ang)
+        off      (* txt-h (if (= (rem global-s-idx 2) 0) 0.85 -0.85))
+        hw       (* 0.44 txt-h (max 6 (strlen lbl-str)))
+        hh       (* 0.72 txt-h)
+        cands    (list (list u (+ v off))
+                       (list u (- v off))
+                       (list u (+ v (* 1.65 off)))
+                       (list u (- v (* 1.65 off)))
+                       (list (+ u (* 1.15 mod-dx)) (+ v off))
+                       (list (- u (* 1.15 mod-dx)) (+ v off)))
+        chosen   nil)
+  (foreach cand cands
+    (if (null chosen)
+      (progn
+        (setq cu (car cand) cv (cadr cand) hit nil)
+        (foreach b placed-boxes
+          (setq bu (nth 0 b) bv (nth 1 b) bhw (nth 2 b) bhh (nth 3 b))
+          (if (and (< (abs (- cu bu)) (+ hw bhw))
+                   (< (abs (- cv bv)) (+ hh bhh)))
+            (setq hit T)
+          )
+        )
+        (if (not hit) (setq chosen cand))
+      )
+    )
+  )
+  (if (null chosen) (setq chosen (car cands)))
+  (list (pv:l2w chosen ang)
+        (cons (list (car chosen) (cadr chosen) hw hh) placed-boxes))
 )
 
-;; 绘制本区精简装机概览标注框（带 AREA_NOTE XDATA，确保重排时 100% 精准清理）
+;; 保留兼容入口
+(defun pv:find-best-label-pos (smods ang mod-min txt-h global-s-idx)
+  (car (pv:find-best-label-pos-nonoverlap smods ang mod-min mod-min txt-h global-s-idx "STR-01 (18)" nil))
+)
+
+;; 逆变器直流接入说明智能排布（近邻成组自动合并为带边框遮罩汇总标牌，独立单台绘制紧凑双行遮罩短标）
+;; inv-draw-items 元素格式: (list inv-name inv-kw grp-n inv-pt-w inv-l)
+;; 返回: (list border-ents text-ents) 便于按层级统一置顶
+(defun pv:draw-inv-callouts (inv-draw-items inv-rad txt-h ang mod-bb cable-area
+                             / n visited clusters i queue cur grp j ci cj d thr
+                               arr-u arr-v border-ents text-ents
+                               cl sorted-cl u0 u1 v0 v1 cu cv span-u span-v
+                               item nm kw gn il side-dir gap
+                               line-h lines l-str full-str max-chars
+                               bw bh x0 y0 pt-l pt-w p1 p2 p3 p4 xd-cab be te)
+  (setq border-ents nil
+        text-ents   nil
+        n           (length inv-draw-items))
+  (if (= n 0)
+    (list nil nil)
+    (progn
+      (setq thr   (* 16.0 txt-h)
+            arr-u (* 0.5 (+ (nth 0 mod-bb) (nth 1 mod-bb)))
+            arr-v (* 0.5 (+ (nth 2 mod-bb) (nth 3 mod-bb)))
+            visited nil
+            clusters nil
+            i 0)
+      ;; 1. 连通分量聚类：中心距 < 16*txt-h 的近邻逆变器归入同一组
+      (while (< i n)
+        (if (not (member i visited))
+          (progn
+            (setq queue (list i) visited (cons i visited) grp nil)
+            (while queue
+              (setq cur   (car queue)
+                    queue (cdr queue)
+                    grp   (cons (nth cur inv-draw-items) grp)
+                    ci    (nth 4 (nth cur inv-draw-items))
+                    j     0)
+              (while (< j n)
+                (if (not (member j visited))
+                  (progn
+                    (setq cj (nth 4 (nth j inv-draw-items))
+                          d  (sqrt (+ (* (- (car ci) (car cj)) (- (car ci) (car cj)))
+                                      (* (- (cadr ci) (cadr cj)) (- (cadr ci) (cadr cj))))))
+                    (if (< d thr)
+                      (setq visited (cons j visited)
+                            queue   (cons j queue))
+                    )
+                  )
+                )
+                (setq j (1+ j))
+              )
+            )
+            (setq clusters (cons (reverse grp) clusters))
+          )
+        )
+        (setq i (1+ i))
+      )
+
+      ;; 2. 逐组绘制说明：单台紧凑 2 行遮罩标；多台近邻自动合并为一张带边框与背景遮罩的汇总标牌
+      (foreach cl (reverse clusters)
+        (setq sorted-cl (pv:merge-sort cl '(lambda (a b) (pv:natural-lt (nth 0 a) (nth 0 b))))
+              u0 1e30 u1 -1e30 v0 1e30 v1 -1e30)
+        (foreach item sorted-cl
+          (setq il (nth 4 item))
+          (if (< (car il) u0) (setq u0 (car il)))
+          (if (> (car il) u1) (setq u1 (car il)))
+          (if (< (cadr il) v0) (setq v0 (cadr il)))
+          (if (> (cadr il) v1) (setq v1 (cadr il)))
+        )
+        (setq cu     (* 0.5 (+ u0 u1))
+              cv     (* 0.5 (+ v0 v1))
+              span-u (- u1 u0)
+              span-v (- v1 v0)
+              gap    (* txt-h 1.15)
+              xd-cab (list (cons 1000 "AREA_NOTE") (cons 1000 (nth 0 (car sorted-cl)))))
+
+        (if (= (length sorted-cl) 1)
+          ;; 独立单台逆变器：在远离方阵进线的北/南侧放置紧凑双行遮罩标
+          (progn
+            (setq item   (car sorted-cl)
+                  nm     (nth 0 item)
+                  gn     (nth 2 item)
+                  il     (nth 4 item)
+                  line-h (* txt-h 0.72)
+                  full-str (strcat nm ": " (itoa gn) "串/" (itoa (* 2 gn)) "根\\PPV1-F 1x"
+                                   (pv:fmt-kw cable-area) "mm2")
+                  pt-l   (if (>= arr-v (cadr il))
+                           (list (car il) (- (cadr il) inv-rad (* line-h 2.0)))
+                           (list (car il) (+ (cadr il) inv-rad (* line-h 2.0))))
+                  pt-w   (pv:l2w pt-l ang)
+                  te     (pv:draw-mtext-masked pt-w full-str line-h ang "PV_LABEL" nil 5 xd-cab))
+            (if te (setq text-ents (cons te text-ents)))
+          )
+          ;; 多台近邻逆变器：合并为一张清晰多行带边框遮罩汇总标牌，置于远离方阵进线一侧
+          (progn
+            (setq line-h   (* txt-h 0.76)
+                  lines    (list (strcat "逆变器直流接入说明 (PV1-F 1x" (pv:fmt-kw cable-area) "mm2)"))
+                  max-chars 26)
+            (foreach item sorted-cl
+              (setq nm    (nth 0 item)
+                    kw    (nth 1 item)
+                    gn    (nth 2 item)
+                    l-str (strcat nm " (" (pv:fmt-kw kw) "kW): " (itoa gn) "串 / " (itoa (* 2 gn)) "根")
+                    lines (cons l-str lines))
+              (if (> (strlen l-str) max-chars) (setq max-chars (strlen l-str)))
+            )
+            (setq lines    (reverse lines)
+                  full-str (car lines))
+            (foreach l-str (cdr lines)
+              (setq full-str (strcat full-str "\\P" l-str))
+            )
+            (setq bw (* line-h (+ 2.2 (* 0.72 max-chars)))
+                  bh (* line-h (+ 1.4 (* 1.62 (length lines)))))
+            ;; 选择远离方阵进线的一侧（竖排优先东/西外侧，横排/簇优先南/北外侧）
+            (cond
+              ((> span-v (* 1.25 (max span-u 1.0)))
+               (if (>= arr-u cu)
+                 (setq x0 (- u0 inv-rad gap bw) y0 (- cv (* 0.5 bh)))
+                 (setq x0 (+ u1 inv-rad gap)    y0 (- cv (* 0.5 bh)))
+               ))
+              ((>= arr-v cv)
+               (setq x0 (- cu (* 0.5 bw)) y0 (- v0 inv-rad gap bh)))
+              (T
+               (setq x0 (- cu (* 0.5 bw)) y0 (+ v1 inv-rad gap)))
+            )
+            (setq p1 (pv:l2w (list x0 y0) ang)
+                  p2 (pv:l2w (list (+ x0 bw) y0) ang)
+                  p3 (pv:l2w (list (+ x0 bw) (+ y0 bh)) ang)
+                  p4 (pv:l2w (list x0 (+ y0 bh)) ang))
+            (regapp "PVHELPER")
+            (setq be
+              (entmakex
+                (list '(0 . "LWPOLYLINE")
+                      '(100 . "AcDbEntity")
+                      '(8 . "PV_LABEL")
+                      '(62 . 40)
+                      '(100 . "AcDbPolyline")
+                      '(90 . 4)
+                      '(70 . 1)
+                      (cons 43 (* line-h 0.09))
+                      (cons 10 p1)
+                      (cons 10 p2)
+                      (cons 10 p3)
+                      (cons 10 p4)
+                      (list -3 (cons "PVHELPER" xd-cab)))
+              )
+            )
+            (if be (setq border-ents (cons be border-ents)))
+            (setq pt-w (pv:l2w (list (+ x0 (* 0.5 bw)) (+ y0 (* 0.5 bh))) ang)
+                  te   (pv:draw-mtext-masked pt-w full-str line-h ang "PV_LABEL" nil 5 xd-cab))
+            (if te (setq text-ents (cons te text-ents)))
+          )
+        )
+      )
+      (list (reverse border-ents) (reverse text-ents))
+    )
+  )
+)
+
+;; 绘制本区精简装机概览标注框（原生带背景遮罩 MTEXT + 边框 + AREA_NOTE XDATA，返回 (list box-ent txt-ent)）
 (defun pv:draw-area-overview-box (anchor-l ang txt-h wired-mods mod-wp str-cnt str-mode inv-cnt tot-ac-kw tag-inv-name
-                                  / pt-w x0 y0 h pad box-w box-h l1 l2 l3 kwp ratio-s xd-note)
+                                  / pt-w x0 y0 h pad box-w box-h l1 l2 l3 full-s kwp ratio-s xd-note be te)
   (regapp "PVHELPER")
   (setq pt-w    (pv:l2w anchor-l ang)
         x0      (car pt-w)
         y0      (cadr pt-w)
-        h       (* txt-h 1.05)
+        h       (* txt-h 1.00)
         pad     (* h 0.75)
         kwp     (/ (* wired-mods mod-wp) 1000.0)
         ratio-s (if (> tot-ac-kw 1e-4) (rtos (/ kwp tot-ac-kw) 2 2) "-")
@@ -5113,29 +5441,33 @@
                         (itoa str-cnt) "串 (" str-mode "型)")
         l3      (strcat "容量: " (rtos kwp 2 2) " kWp | 逆变器: "
                         (itoa inv-cnt) "台 " (pv:fmt-kw tot-ac-kw) "kW (容配 " ratio-s ")")
-        box-w   (* h 29.0)
+        full-s  (strcat l1 "\\P" l2 "\\P" l3)
+        box-w   (* h 30.0)
         box-h   (* h 5.6)
         xd-note (list (cons 1000 "AREA_NOTE")
                       (cons 1000 (if tag-inv-name tag-inv-name ""))))
   ;; 外框闭合多段线（带 XDATA）
-  (entmake
-    (list '(0 . "LWPOLYLINE")
-          '(100 . "AcDbEntity")
-          '(8 . "PV_LABEL")
-          '(62 . 3)
-          '(100 . "AcDbPolyline")
-          '(90 . 4)
-          '(70 . 1)
-          (cons 43 (* h 0.08))
-          (cons 10 (list x0 y0))
-          (cons 10 (list (+ x0 box-w) y0))
-          (cons 10 (list (+ x0 box-w) (+ y0 box-h)))
-          (cons 10 (list x0 (+ y0 box-h)))
-          (list -3 (cons "PVHELPER" xd-note)))
+  (setq be
+    (entmakex
+      (list '(0 . "LWPOLYLINE")
+            '(100 . "AcDbEntity")
+            '(8 . "PV_LABEL")
+            '(62 . 3)
+            '(100 . "AcDbPolyline")
+            '(90 . 4)
+            '(70 . 1)
+            (cons 43 (* h 0.08))
+            (cons 10 (list x0 y0))
+            (cons 10 (list (+ x0 box-w) y0))
+            (cons 10 (list (+ x0 box-w) (+ y0 box-h)))
+            (cons 10 (list x0 (+ y0 box-h)))
+            (list -3 (cons "PVHELPER" xd-note)))
+    )
   )
-  (pv:draw-text-left-xdata (list (+ x0 pad) (+ y0 (* h 4.05))) l1 (* h 1.08) "PV_LABEL" 2   xd-note)
-  (pv:draw-text-left-xdata (list (+ x0 pad) (+ y0 (* h 2.40))) l2 (* h 0.90) "PV_LABEL" nil xd-note)
-  (pv:draw-text-left-xdata (list (+ x0 pad) (+ y0 (* h 0.85))) l3 (* h 0.90) "PV_LABEL" 3   xd-note)
+  ;; 整段带背景遮罩 MTEXT，压在屋面建筑线/轴网上也清晰可读
+  (setq te (pv:draw-mtext-masked (list (+ x0 pad) (+ y0 (- box-h (* h 0.65))))
+                                 full-s (* h 0.92) 0.0 "PV_LABEL" 2 1 xd-note))
+  (list be te)
 )
 
 
@@ -7287,6 +7619,8 @@
                      plan-pos-m plan-neg-m lead-pos-m lead-neg-m lead-tot-m
                      vdrop-pct max-vdrop inv-max-vd over-vd-list vd-item v6-pct
                      inv-l lbl-pt1 lbl-pt2 lbl-pt3
+                     inv-rad inv-draw-items placed-lbl-boxes lbl-res pending-str-lbls pending-pol-marks
+                     mid-ents top-ents sl-it pm-it inv-it inv-ent-c inv-ent-t callout-res ov-res mid-ss top-ss de
                      wired-mods inv-mod-cnt inv-jump-m inv-lead-m inv-first-sid inv-last-sid
                      inv-reports total-jump-m total-lead-m total-ac-kw total-dc-kwp rep inv-kwp anchor-l)
 
@@ -7433,8 +7767,8 @@
           (if (and place-inv-p (> inv-cnt 0))
             (progn
               (setq k 0 prev-inv-l nil prev-inv-w nil temp-mark-stacks nil
-                    base-du (if (= inv-dir "H") (* 6.5 mark-r) 0.0)
-                    base-dv (if (= inv-dir "V") (- (* 6.5 mark-r)) 0.0)
+                    base-du (if (= inv-dir "H") (* 7.2 mark-r) 0.0)
+                    base-dv (if (= inv-dir "V") (- (* 7.2 mark-r)) 0.0)
                     step-du base-du
                     step-dv base-dv)
               (while (< k inv-cnt)
@@ -7602,6 +7936,13 @@
                 str-cross-sids      nil
                 orient-opt-cnt      0
                 orient-saved-m      0.0
+                inv-rad             (* mark-r 2.7)
+                inv-draw-items      nil
+                placed-lbl-boxes    nil
+                pending-str-lbls    nil
+                pending-pol-marks   nil
+                mid-ents            nil
+                top-ents            nil
                 max-vdrop           0.0
                 over-vd-list      nil
                 ded-pos-m         (/ (max 0.0 (- *PV-CABLE-POS* (* 0.5 *PV-CABLE-BEND*))) 1000.0)
@@ -7639,22 +7980,10 @@
                   inv-last-sid  nil
                   total-ac-kw   (+ total-ac-kw cur-inv-kw))
 
-            ;; 绘制本台逆变器标记圆、名称、额定功率及线缆根数标注（带 XDATA 便于重排精准清理）
+            ;; 记录逆变器绘制信息（推迟到所有组串线与汇流线绘完之后统一置顶绘制，彻底避免压字）
             (if inv-pt
-              (progn
-                (setq xd-inv  (list (cons 1000 "INV_ICON") (cons 1000 cur-inv-name))
-                      xd-cab  (list (cons 1000 "AREA_NOTE") (cons 1000 cur-inv-name))
-                      lbl-pt1 (pv:l2w (list (car inv-l) (+ (cadr inv-l) (* txt-h 0.45))) ang)
-                      lbl-pt2 (pv:l2w (list (car inv-l) (- (cadr inv-l) (* txt-h 0.50))) ang)
-                      lbl-pt3 (pv:l2w (list (car inv-l) (- (cadr inv-l) (* mark-r 3.85))) ang))
-                (pv:draw-circle-xdata inv-pt (* mark-r 2.7) "PV_INVERTER" nil xd-inv)
-                (pv:draw-text-xdata lbl-pt1 cur-inv-name (* txt-h 0.90) ang "PV_INVERTER" nil xd-inv)
-                (pv:draw-text-xdata lbl-pt2 (strcat (pv:fmt-kw cur-inv-kw) "kW") (* txt-h 0.80) ang "PV_INVERTER" nil xd-inv)
-                (pv:draw-text-xdata lbl-pt3
-                  (strcat cur-inv-name ": " (itoa grp-n) "串/" (itoa (* 2 grp-n)) "根 PV1-F 1x"
-                          (pv:fmt-kw *PV-CABLE-AREA*) "mm2")
-                  (* txt-h 0.72) ang "PV_LABEL" nil xd-cab)
-              )
+              (setq inv-draw-items
+                (cons (list cur-inv-name cur-inv-kw grp-n inv-pt inv-l) inv-draw-items))
             )
 
             (foreach smods cur-grp
@@ -7714,12 +8043,14 @@
                 (setq str-cross-other-cnt (+ str-cross-other-cnt (cadr ortho-res))
                       str-cross-sids      (cons sid str-cross-sids))
               )
-              (setq lbl-str      (strcat sid " (" (itoa (length smods)) "块)")
-                    p-start      (list (nth 1 (car smods)) (nth 2 (car smods)))
-                    p-end        (list (nth 1 (last smods)) (nth 2 (last smods)))
-                    start-l      (list (nth 3 (car smods)) (nth 4 (car smods)))
-                    end-l        (list (nth 3 (last smods)) (nth 4 (last smods)))
-                    p-mid        (pv:find-best-label-pos smods ang mod-min txt-h global-s-idx)
+              (setq lbl-str          (strcat sid " (" (itoa (length smods)) "块)")
+                    p-start          (list (nth 1 (car smods)) (nth 2 (car smods)))
+                    p-end            (list (nth 1 (last smods)) (nth 2 (last smods)))
+                    start-l          (list (nth 3 (car smods)) (nth 4 (car smods)))
+                    end-l            (list (nth 3 (last smods)) (nth 4 (last smods)))
+                    lbl-res          (pv:find-best-label-pos-nonoverlap smods ang mod-dx mod-min txt-h global-s-idx lbl-str placed-lbl-boxes)
+                    p-mid            (car lbl-res)
+                    placed-lbl-boxes (cadr lbl-res)
                     jinfo        (pv:calc-string-jumper-len smods mod-dx mod-dy
                                                             *PV-CABLE-POS* *PV-CABLE-NEG* *PV-CABLE-BEND*
                                                             *PV-ADJ-ROW-ADD* *PV-CROSS-ADD* *PV-MIN-JUMPER*)
@@ -7745,21 +8076,13 @@
                         off-neg      (+ b-off (* 0.5 *PV-HR-PN-GAP*))
                         max-req-half (+ (* 0.5 (max 0.0 (- grp-n 1.0)) *PV-HR-BUNDLE-GAP*)
                                         (* 0.5 *PV-HR-PN-GAP*))
-                        ;; 逆变器接入端子左右展开：正极在左半区、负极在右半区，不挤圆心
-                        t-u-pos (+ (car inv-l)
-                                   (max (* -2.3 mark-r)
-                                        (min (* -0.25 mark-r)
-                                             (+ (* -1.25 mark-r) (* slot (* 0.22 mark-r))))))
-                        t-u-neg (+ (car inv-l)
-                                   (max (* 0.25 mark-r)
-                                        (min (* 2.3 mark-r)
-                                             (+ (* 1.25 mark-r) (* slot (* 0.22 mark-r))))))
-                        term-pos  (list t-u-pos (cadr inv-l))
-                        term-neg  (list t-u-neg (cadr inv-l))
-                        res-pos   (pv:route-homerun-in-boundary start-l inv-l route-poly chan-us chan-vs mod-slabs mod-dx mod-dy)
-                        res-neg   (pv:route-homerun-in-boundary end-l   inv-l route-poly chan-us chan-vs mod-slabs mod-dx mod-dy)
-                        c-pos     (car res-pos)
-                        c-neg     (car res-neg))
+                        res-pos      (pv:route-homerun-in-boundary start-l inv-l route-poly chan-us chan-vs mod-slabs mod-dx mod-dy)
+                        res-neg      (pv:route-homerun-in-boundary end-l   inv-l route-poly chan-us chan-vs mod-slabs mod-dx mod-dy)
+                        c-pos        (car res-pos)
+                        c-neg        (car res-neg)
+                        ;; 逆变器接入端子按来线方向自动收口于圆周外缘，不再穿进圆心压住编号文字！
+                        term-pos     (pv:calc-inv-rim-term c-pos inv-l inv-rad slot T)
+                        term-neg     (pv:calc-inv-rim-term c-neg inv-l inv-rad slot nil))
                   (if (or (cadr res-pos) (cadr res-neg)) (setq fb-cnt (1+ fb-cnt)))
                   (setq all-hr-routes (cons c-pos (cons c-neg all-hr-routes))
                         route-pos     (pv:apply-ortho-offset c-pos off-pos max-req-half chan-u-hw chan-v-hw route-poly term-pos mod-slabs)
@@ -7783,11 +8106,11 @@
                         (pv:draw-pline (mapcar '(lambda (lp) (pv:l2w lp ang)) route-neg)
                                        "PV_DC_NEG" (* line-w 0.42) nil)
                       )
-                      ;; 单线示意模式：绘较短一条至 PV_INVERTER_LINE(紫红)
+                      ;; 单线示意模式：绘较短一条至 PV_INVERTER_LINE(紫红)，同样精准止步于圆周外缘
                       (progn
                         (setq best-route (if (<= plan-pos-m plan-neg-m)
-                                           (pv:apply-ortho-offset c-pos b-off (* 0.5 (max 0.0 (- grp-n 1.0)) *PV-HR-BUNDLE-GAP*) chan-u-hw chan-v-hw route-poly inv-l mod-slabs)
-                                           (pv:apply-ortho-offset c-neg b-off (* 0.5 (max 0.0 (- grp-n 1.0)) *PV-HR-BUNDLE-GAP*) chan-u-hw chan-v-hw route-poly inv-l mod-slabs))
+                                           (pv:apply-ortho-offset c-pos b-off (* 0.5 (max 0.0 (- grp-n 1.0)) *PV-HR-BUNDLE-GAP*) chan-u-hw chan-v-hw route-poly term-pos mod-slabs)
+                                           (pv:apply-ortho-offset c-neg b-off (* 0.5 (max 0.0 (- grp-n 1.0)) *PV-HR-BUNDLE-GAP*) chan-u-hw chan-v-hw route-poly term-neg mod-slabs))
                               route-w    (mapcar '(lambda (lp) (pv:l2w lp ang)) best-route))
                         (pv:draw-pline route-w "PV_INVERTER_LINE" (* line-w 0.55) nil)
                       )
@@ -7831,17 +8154,14 @@
                 )
               )
 
-              ;; 正负极标记（若起终点相距过近则微错开防止重叠）
+              ;; 收集正负极标记与组串编号，待所有线条绘完后统一按“中层圆圈 -> 顶层遮罩文字”置顶绘制
               (if (< (distance p-start p-end) (* 2.6 mark-r))
                 (setq p-plus  (pv:l2w (list (car start-l) (+ (cadr start-l) (* 0.18 mod-min))) ang)
                       p-minus (pv:l2w (list (car end-l)   (- (cadr end-l)   (* 0.18 mod-min))) ang))
                 (setq p-plus p-start p-minus p-end)
               )
-              (pv:draw-polarity-mark p-plus  "+" mark-r ang)
-              (pv:draw-polarity-mark p-minus "-" mark-r ang)
-
-              ;; 组串编号标注（已位于最长直段中点并垂直微错开）
-              (pv:draw-text p-mid lbl-str txt-h ang "PV_LABEL" nil)
+              (setq pending-pol-marks (cons (list p-plus p-minus) pending-pol-marks)
+                    pending-str-lbls  (cons (list p-mid lbl-str) pending-str-lbls))
 
               (setq inv-mod-cnt  (+ inv-mod-cnt (length smods))
                     wired-mods   (+ wired-mods (length smods))
@@ -7871,25 +8191,80 @@
           ;; 对未成串的余量组件画红色提醒圆圈
           (if (> (length rem-mods) 0)
             (foreach it rem-mods
-              (entmake
-                (list '(0 . "CIRCLE")
-                      '(8 . "PV_LABEL")
-                      '(62 . 1)
-                      (cons 10 (list (nth 1 it) (nth 2 it) 0.0))
-                      (cons 40 (* mark-r 1.6)))
+              (setq de
+                (entmakex
+                  (list '(0 . "CIRCLE")
+                        '(100 . "AcDbEntity")
+                        '(8 . "PV_LABEL")
+                        '(62 . 1)
+                        '(100 . "AcDbCircle")
+                        (cons 10 (list (nth 1 it) (nth 2 it) 0.0))
+                        (cons 40 (* mark-r 1.6)))
+                )
               )
+              (if de (setq mid-ents (cons de mid-ents)))
             )
           )
 
-          ;; 可选：在本区上方绘制分区装机概览框（关联本区首台逆变器名 XDATA 以便重排精准清理）
+          ;; 统一绘制第 2 层（醒目逆变器圆标、正负极圆圈、标牌与概览外框）+ 第 3 层（全部带背景遮罩 MTEXT 置顶！）
+          (foreach pm-it (reverse pending-pol-marks)
+            (setq inv-ent-c (pv:draw-polarity-mark (car pm-it)  "+" mark-r ang))
+            (if (car inv-ent-c)  (setq mid-ents (cons (car inv-ent-c)  mid-ents)))
+            (if (cadr inv-ent-c) (setq top-ents (cons (cadr inv-ent-c) top-ents)))
+            (setq inv-ent-c (pv:draw-polarity-mark (cadr pm-it) "-" mark-r ang))
+            (if (car inv-ent-c)  (setq mid-ents (cons (car inv-ent-c)  mid-ents)))
+            (if (cadr inv-ent-c) (setq top-ents (cons (cadr inv-ent-c) top-ents)))
+          )
+          (foreach sl-it (reverse pending-str-lbls)
+            (setq de (pv:draw-mtext-masked (car sl-it) (cadr sl-it) txt-h ang "PV_LABEL" nil 5 nil))
+            (if de (setq top-ents (cons de top-ents)))
+          )
+          (if inv-draw-items
+            (progn
+              (setq inv-draw-items (reverse inv-draw-items))
+              ;; 绘制全部加粗逆变器圆标 + 圆内居中双行带遮罩编号/功率
+              (foreach inv-it inv-draw-items
+                (setq xd-inv    (list (cons 1000 "INV_ICON") (cons 1000 (nth 0 inv-it)))
+                      inv-ent-c (pv:draw-inv-circle-xdata (nth 3 inv-it) inv-rad (* mark-r 0.24) "PV_INVERTER" nil xd-inv)
+                      inv-ent-t (pv:draw-mtext-masked (nth 3 inv-it)
+                                                      (strcat (nth 0 inv-it) "\\P" (pv:fmt-kw (nth 1 inv-it)) "kW")
+                                                      (* txt-h 0.84) ang "PV_INVERTER" nil 5 xd-inv))
+                (if inv-ent-c (setq mid-ents (cons inv-ent-c mid-ents)))
+                (if inv-ent-t (setq top-ents (cons inv-ent-t top-ents)))
+              )
+              ;; 绘制逆变器直流接入说明（近邻自动合并为清爽汇总标牌，独立单台绘制紧凑双行遮罩短标）
+              (setq callout-res (pv:draw-inv-callouts inv-draw-items inv-rad txt-h ang mod-bb *PV-CABLE-AREA*))
+              (foreach de (car callout-res)  (if de (setq mid-ents (cons de mid-ents))))
+              (foreach de (cadr callout-res) (if de (setq top-ents (cons de top-ents))))
+            )
+          )
+
+          ;; 可选：在本区上方绘制分区装机概览框（带背景遮罩 MTEXT + XDATA 精准清理）
           (if (and area-note-p (> wired-mods 0))
             (progn
-              (setq anchor-l (list (nth 0 mod-bb) (+ (nth 3 mod-bb) (* 0.8 mod-dy))))
-              (pv:draw-area-overview-box
-                anchor-l ang txt-h wired-mods *PV-MOD-WP*
-                (length all-strs) *PV-STR-MODE* inv-cnt total-ac-kw
-                (if inv-plan (nth 0 (car inv-plan)) "")
-              )
+              (setq anchor-l (list (nth 0 mod-bb) (+ (nth 3 mod-bb) (* 0.8 mod-dy)))
+                    ov-res   (pv:draw-area-overview-box
+                               anchor-l ang txt-h wired-mods *PV-MOD-WP*
+                               (length all-strs) *PV-STR-MODE* inv-cnt total-ac-kw
+                               (if inv-plan (nth 0 (car inv-plan)) "")))
+              (if (car ov-res)  (setq mid-ents (cons (car ov-res)  mid-ents)))
+              (if (cadr ov-res) (setq top-ents (cons (cadr ov-res) top-ents)))
+            )
+          )
+
+          ;; 使用 DRAWORDER 强制层级：底层线条 < 中层圆标与边框 < 顶层全部带遮罩文字
+          (if mid-ents
+            (progn
+              (setq mid-ss (ssadd))
+              (foreach de mid-ents (if de (ssadd de mid-ss)))
+              (if (> (sslength mid-ss) 0) (command "_.DRAWORDER" mid-ss "" "_Front"))
+            )
+          )
+          (if top-ents
+            (progn
+              (setq top-ss (ssadd))
+              (foreach de top-ents (if de (ssadd de top-ss)))
+              (if (> (sslength top-ss) 0) (command "_.DRAWORDER" top-ss "" "_Front"))
             )
           )
 
