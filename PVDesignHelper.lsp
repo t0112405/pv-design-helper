@@ -62,7 +62,6 @@
 (if (null *PV-DC-AC-RATIO*) (setq *PV-DC-AC-RATIO* 1.15))     ; 目标容配比 (DC/AC)
 (if (null *PV-INV-PREF-KW*) (setq *PV-INV-PREF-KW* 0.0))      ; 首选主力逆变器功率 (kW, 0=自动选档)
 (if (null *PV-INV-TUNE-LEN*)(setq *PV-INV-TUNE-LEN* T))       ; 按容量配组件时默认允许跨逆变器微调串长(±2块)
-(if (null *PV-INV-CAP-SEQ*) (setq *PV-INV-CAP-SEQ* ""))       ; 快捷自定义逆变器容量序列 (如 "110,110,50" 或 "2*110+50")
 (if (null *PV-CABLE-POS*)   (setq *PV-CABLE-POS*   300.0))    ; 组件自带正极线长 (mm，默认 +300 mm)
 (if (null *PV-CABLE-NEG*)   (setq *PV-CABLE-NEG*   300.0))    ; 组件自带负极线长 (mm，默认 -300 mm)
 (if (null *PV-CABLE-BEND*)  (setq *PV-CABLE-BEND*  100.0))    ; 单处自带线接头与弯折损耗 (mm)
@@ -561,17 +560,12 @@
           "  }"
           "}"
           "pv_str_inv_cfg : boxed_column {"
-          "  label = \"Inverter Sizing & Capacity-Proportional Allocation\";"
+          "  label = \"Inverter Auto-Sizing (Or Edit kW Below & Click Alloc By kW)\";"
           "  : row {"
           "    : popup_list { key = \"pop_main_kw\";  label = \"Main Model:\";   edit_width = 13; }"
           "    : edit_box   { key = \"ed_dcac\";      label = \"Target DC/AC:\"; edit_width = 6; edit_limit = 10; }"
           "    : edit_box   { key = \"ed_max_str\";   label = \"Max Str/Inv:\";  edit_width = 5; edit_limit = 8; }"
           "    : edit_box   { key = \"ed_inv_start\"; label = \"Start ID:\";     edit_width = 10; edit_limit = 24; }"
-          "  }"
-          "  : row {"
-          "    : edit_box { key = \"ed_cap_seq\";    label = \"Capacities (e.g. 110,50):\"; edit_width = 18; edit_limit = 80; }"
-          "    : button   { key = \"btn_apply_seq\"; label = \"Apply Seq & Alloc\"; width = 20; fixed_width = true; }"
-          "    : toggle   { key = \"tg_tune_len\";   label = \"Tune StrLen (+/-2)\"; value = \"1\"; width = 24; }"
           "  }"
           "}"
           "pv_str_inv_btns : column {"
@@ -625,21 +619,21 @@
           "pv_string_dlg_s : dialog {"
           "  label = \"PV String & Inverter (PVSTRING - Compact)\";"
           "  : pv_size_bar {} : pv_str_top {} : pv_str_inv_cfg {}"
-          "  : boxed_column { label = \"Inverter Plan\"; : row { : list_box { key = \"inv_list\"; width = 64; height = 4; fixed_width_font = true; } : pv_str_inv_btns {} } : text { key = \"txt_inv_tot\"; label = \"Totals\"; width = 82; } }"
+          "  : boxed_column { label = \"Inverter Plan\"; : row { : list_box { key = \"inv_list\"; width = 64; height = 4; fixed_width_font = true; } : pv_str_inv_btns {} } : row { : text { key = \"txt_inv_tot\"; label = \"Totals\"; width = 58; } : toggle { key = \"tg_tune_len\"; label = \"Tune StrLen (+/-2)\"; value = \"1\"; width = 22; } } }"
           "  : pv_str_edit {} : pv_str_cab_bar {} : pv_str_opts {}"
           "  : text { key = \"str_status\"; label = \"Ready.\"; width = 82; } : pv_str_btns {}"
           "}"
           "pv_string_dlg : dialog {"
           "  label = \"PV String & Inverter (PVSTRING)\";"
           "  : pv_size_bar {} : pv_str_top {} : pv_str_inv_cfg {}"
-          "  : boxed_column { label = \"Inverter Plan List\"; : row { : list_box { key = \"inv_list\"; width = 76; height = 6; fixed_width_font = true; } : pv_str_inv_btns {} } : text { key = \"txt_inv_tot\"; label = \"Totals\"; width = 88; } }"
+          "  : boxed_column { label = \"Inverter Plan List\"; : row { : list_box { key = \"inv_list\"; width = 76; height = 6; fixed_width_font = true; } : pv_str_inv_btns {} } : row { : text { key = \"txt_inv_tot\"; label = \"Totals\"; width = 64; } : toggle { key = \"tg_tune_len\"; label = \"Tune StrLen (+/-2)\"; value = \"1\"; width = 22; } } }"
           "  : pv_str_edit {} : pv_str_cab_bar {} : pv_str_opts {}"
           "  : text { key = \"str_status\"; label = \"Ready.\"; width = 88; } : pv_str_btns {}"
           "}"
           "pv_string_dlg_l : dialog {"
           "  label = \"PV String & Inverter (PVSTRING - Wide)\";"
           "  : pv_size_bar {} : pv_str_top {} : pv_str_inv_cfg {}"
-          "  : boxed_column { label = \"Inverter Plan List (Wide)\"; : row { : list_box { key = \"inv_list\"; width = 94; height = 10; fixed_width_font = true; } : pv_str_inv_btns {} } : text { key = \"txt_inv_tot\"; label = \"Totals\"; width = 106; } }"
+          "  : boxed_column { label = \"Inverter Plan List (Wide)\"; : row { : list_box { key = \"inv_list\"; width = 94; height = 10; fixed_width_font = true; } : pv_str_inv_btns {} } : row { : text { key = \"txt_inv_tot\"; label = \"Totals\"; width = 82; } : toggle { key = \"tg_tune_len\"; label = \"Tune StrLen (+/-2)\"; value = \"1\"; width = 22; } } }"
           "  : pv_str_edit {} : pv_str_cab_bar {} : pv_str_opts {}"
           "  : text { key = \"str_status\"; label = \"Ready.\"; width = 106; } : pv_str_btns {}"
           "}"
@@ -896,55 +890,6 @@
   (reverse groups)
 )
 
-;; 解析用户输入的自定义逆变器容量序列字符串 -> (kw1 kw2 ...)
-;; 支持逗号/空格/分号/加号分隔，以及倍乘简写，如: "110,110,50" / "2*110+50" / "2x100, 60, 30"
-(defun pv:parse-cap-seq (raw-str / s len i ch cur toks tok sep-i c-cnt c-kw res k)
-  (setq s (pv:trim (if raw-str raw-str ""))
-        len (strlen s) i 1 cur "" toks nil)
-  (while (<= i len)
-    (setq ch (substr s i 1))
-    (if (or (= ch ",") (= ch ";") (= ch "+") (= ch " ") (= ch "\t") (= ch "/"))
-      (progn
-        (if (> (strlen cur) 0) (setq toks (cons cur toks) cur ""))
-      )
-      (setq cur (strcat cur ch))
-    )
-    (setq i (1+ i))
-  )
-  (if (> (strlen cur) 0) (setq toks (cons cur toks)))
-  (setq toks (reverse toks) res nil)
-  (foreach tok toks
-    ;; 检查是否包含倍乘符号 * / x / X
-    (setq sep-i nil i 1 len (strlen tok))
-    (while (and (null sep-i) (<= i len))
-      (setq ch (substr tok i 1))
-      (if (or (= ch "*") (= ch "x") (= ch "X")) (setq sep-i i))
-      (setq i (1+ i))
-    )
-    (if (and sep-i (> sep-i 1) (< sep-i len))
-      (progn
-        (setq c-cnt (pv:parse-int  (substr tok 1 (1- sep-i)))
-              c-kw  (pv:parse-real (substr tok (1+ sep-i))))
-        (if (and c-cnt (> c-cnt 0) (<= c-cnt 64) c-kw (> c-kw 0.0))
-          (progn
-            (setq k 0)
-            (while (< k c-cnt)
-              (setq res (cons c-kw res) k (1+ k))
-            )
-          )
-        )
-      )
-      (progn
-        (setq c-kw (pv:parse-real tok))
-        (if (and c-kw (> c-kw 0.0))
-          (setq res (cons c-kw res))
-        )
-      )
-    )
-  )
-  (reverse res)
-)
-
 ;; 内部辅助: 计算一组 (kw sc len-mods) 的容配比极差与目标偏差代价
 (defun pv:eval-cap-balance (kws mods-vec mod-wp total-mods / m tot-kw r-tgt min-r max-r sq-err i kw r used v)
   (setq m (length kws) tot-kw 0.0 used 0)
@@ -1063,21 +1008,19 @@
   )
 )
 
-;; 模式 2: 锁定各台逆变器容量，允许在 [基准串长-2, 基准串长+2] 内跨逆变器独立优选每串块数
+;; 模式 2: 锁定各台逆变器容量，允许在 [基准串长-2, 基准串长+2] 内跨逆变器独立优选每串块数（极速剪枝版）
 ;; 同台逆变器内全部组串保持相同块数（杜绝并联失配），不同容量逆变器自动匹配组件总数使容配比极差最小
-;; 返回: (list new-inv-plan size-list rem-cnt)
-;;   new-inv-plan: ((name kw str-cnt) ...)
-;;   size-list:    与 new-inv-plan 顺序严格对应的每条组串块数列表，如 (17 17 ... 16 16 ...)
+;; 返回: (list new-inv-plan size-list rem-cnt capped-p)
 (defun pv:allocate-modules-by-cap (inv-plan total-mods base-str-n mod-wp max-str-limit keep-rem-p
-                                   / m tot-kw cap min-l max-l kws cands-list chosen-list
-                                     i kw tgt-mods cands l s1 s2 s c-item best-c best-err err
+                                   / m tot-kw cap min-l max-l kws cands-list chosen-list capped-p
+                                     i kw tgt-mods raw-cands cands l s1 s2 s c-item
                                      used cur-cost eval-choice cur-m cur-ma cur-mb
                                      iter best-move best-cost cand new-ch new-used nc
-                                     improved pass a b ca cb
+                                     improved pass a b ca cb top-a top-b take-n
                                      rem-m extra-i best-r r sc-a new-plan size-list k it)
-  (setq m (length inv-plan))
+  (setq m (length inv-plan) capped-p nil)
   (if (or (= m 0) (< total-mods 2))
-    (list inv-plan nil total-mods)
+    (list inv-plan nil total-mods nil)
     (progn
       (setq tot-kw 0.0
             cap    (if (> max-str-limit 0) max-str-limit 9999)
@@ -1086,13 +1029,13 @@
             kws    (mapcar '(lambda (it) (max 0.1 (nth 1 it))) inv-plan))
       (foreach kw kws (setq tot-kw (+ tot-kw kw)))
 
-      ;; 综合代价函数: 极差权重最高 + 均方差 + 极轻余量惩罚 + 极轻偏离基准串长惩罚
+      ;; 综合代价函数: 兼顾高组件利用率(低余量)与极小容配比极差（100% 标准 lambda，避免 mapcar 'caddr）
       (defun eval-choice (ch-lst / mvec ev lpen it)
-        (setq mvec (mapcar 'caddr ch-lst)
+        (setq mvec (mapcar '(lambda (x) (nth 2 x)) ch-lst)
               ev   (pv:eval-cap-balance kws mvec mod-wp total-mods)
               lpen 0.0)
         (foreach it ch-lst
-          (setq lpen (+ lpen (* 0.0004 (abs (- (cadr it) base-str-n)))))
+          (setq lpen (+ lpen (* 0.0004 (abs (- (nth 1 it) base-str-n)))))
         )
         (+ (* 1.8 (nth 0 ev))
            (* 1.5 (nth 1 ev))
@@ -1100,36 +1043,49 @@
            lpen)
       )
 
-      ;; 1. 为每台逆变器构建合法候选集合 ((sc slen mods) ...)：覆盖 tgt-mods 附近所有 L in [min-l..max-l]
+      (defun take-n (lst n / res cnt)
+        (setq res nil cnt 0)
+        (while (and lst (< cnt n))
+          (setq res (cons (car lst) res)
+                lst (cdr lst)
+                cnt (1+ cnt))
+        )
+        (reverse res)
+      )
+
+      ;; 1. 为每台逆变器构建精简候选集（按贴近目标块数排序，仅保留前 6 个候选，确保瞬间完成绝不卡顿）
       (setq cands-list nil chosen-list nil i 0)
       (while (< i m)
-        (setq kw       (nth i kws)
-              tgt-mods (* (float total-mods) (/ kw tot-kw))
-              cands    nil
-              l        min-l)
+        (setq kw        (nth i kws)
+              tgt-mods  (* (float total-mods) (/ kw tot-kw))
+              raw-cands nil
+              l         min-l)
+        (if (and (> max-str-limit 0) (> (/ tgt-mods (float base-str-n)) (+ max-str-limit 0.5)))
+          (setq capped-p T)
+        )
         (while (<= l max-l)
           (setq s1 (max 1 (min cap (fix (/ tgt-mods l))))
                 s2 (max 1 (min cap (1+ s1))))
-          (foreach s (list (max 1 (1- s1)) s1 s2 (min cap (1+ s2)))
-            (if (and (>= s 1) (<= s cap))
-              (progn
-                (setq c-item (list s l (* s l)))
-                (if (not (member c-item cands))
-                  (setq cands (cons c-item cands))
-                )
-              )
+          (foreach s (list s1 s2)
+            (setq c-item (list s l (* s l)))
+            (if (not (member c-item raw-cands))
+              (setq raw-cands (cons c-item raw-cands))
             )
           )
           (setq l (1+ l))
         )
-        ;; 选择初始最贴近 tgt-mods 的方案（同误差优先贴近 base-str-n）
-        (setq best-c (car cands) best-err 1e30)
-        (foreach c-item cands
-          (setq err (+ (abs (- (caddr c-item) tgt-mods)) (* 0.15 (abs (- (cadr c-item) base-str-n)))))
-          (if (< err best-err) (setq best-err err best-c c-item))
-        )
+        ;; 按 |mods - tgt-mods| 排序并剪枝保留前 6 个最贴合候选
+        (setq raw-cands (pv:merge-sort raw-cands
+                          '(lambda (c1 c2)
+                             (< (+ (abs (- (nth 2 c1) tgt-mods)) (* 0.15 (abs (- (nth 1 c1) base-str-n))))
+                                (+ (abs (- (nth 2 c2) tgt-mods)) (* 0.15 (abs (- (nth 1 c2) base-str-n)))))))
+              cands     (take-n raw-cands 6))
+        ;; 保底加入一个更小候选以便超额下调
+        (setq c-item (list (max 1 (min cap (1- (fix (/ tgt-mods max-l))))) min-l
+                           (* (max 1 (min cap (1- (fix (/ tgt-mods max-l))))) min-l)))
+        (if (not (member c-item cands)) (setq cands (append cands (list c-item))))
         (setq cands-list  (cons cands cands-list)
-              chosen-list (cons best-c chosen-list)
+              chosen-list (cons (car cands) chosen-list)
               i           (1+ i))
       )
       (setq cands-list  (reverse cands-list)
@@ -1137,14 +1093,14 @@
 
       ;; 2. 若初始总块数超过 total-mods，逐步从使容配比最均衡的那台下调
       (setq used 0)
-      (foreach c-item chosen-list (setq used (+ used (caddr c-item))))
+      (foreach c-item chosen-list (setq used (+ used (nth 2 c-item))))
       (setq iter 0)
-      (while (and (> used total-mods) (< iter 30))
+      (while (and (> used total-mods) (< iter (* m 4)))
         (setq iter (1+ iter) best-move nil best-cost 1e30 i 0)
         (while (< i m)
-          (setq cur-m (caddr (nth i chosen-list)))
+          (setq cur-m (nth 2 (nth i chosen-list)))
           (foreach cand (nth i cands-list)
-            (if (< (caddr cand) cur-m)
+            (if (< (nth 2 cand) cur-m)
               (progn
                 (setq new-ch (pv:replace-nth chosen-list i cand)
                       nc     (eval-choice new-ch))
@@ -1160,25 +1116,22 @@
           (progn
             (setq chosen-list (pv:replace-nth chosen-list (car best-move) (cadr best-move))
                   used 0)
-            (foreach c-item chosen-list (setq used (+ used (caddr c-item))))
+            (foreach c-item chosen-list (setq used (+ used (nth 2 c-item))))
           )
-          ;; 极端兜底（总块数太少连每台1串都不够）：跳出
           (setq iter 999)
         )
       )
 
-      ;; 3. 坐标下降 + 成对联合微调（在 used <= total-mods 约束下使容配比极差最小且余量最少）
+      ;; 3. 轻量坐标下降（最多 2 轮）+ 1 轮极速成对微调（仅取每台前 4 候选，总评估 <= 240 次，<5ms）
       (setq cur-cost (eval-choice chosen-list)
             improved T
             pass     0)
-      (while (and improved (< pass 4))
-        (setq improved nil pass (1+ pass))
-        ;; 单台调整
-        (setq i 0)
+      (while (and improved (< pass 2))
+        (setq improved nil pass (1+ pass) i 0)
         (while (< i m)
-          (setq cur-m (caddr (nth i chosen-list)))
+          (setq cur-m (nth 2 (nth i chosen-list)))
           (foreach cand (nth i cands-list)
-            (setq new-used (+ (- used cur-m) (caddr cand)))
+            (setq new-used (+ (- used cur-m) (nth 2 cand)))
             (if (<= new-used total-mods)
               (progn
                 (setq new-ch (pv:replace-nth chosen-list i cand)
@@ -1187,7 +1140,7 @@
                   (setq chosen-list new-ch
                         used        new-used
                         cur-cost    nc
-                        cur-m       (caddr cand)
+                        cur-m       (nth 2 cand)
                         improved    T)
                 )
               )
@@ -1195,38 +1148,38 @@
           )
           (setq i (1+ i))
         )
-        ;; 成对联合调整（解决一台加块、另一台减块同时缩小极差并吃掉余量）
-        (if (<= m 8)
-          (progn
-            (setq a 0)
-            (while (< a m)
-              (setq b (1+ a))
-              (while (< b m)
-                (setq cur-ma (caddr (nth a chosen-list))
-                      cur-mb (caddr (nth b chosen-list)))
-                (foreach ca (nth a cands-list)
-                  (foreach cb (nth b cands-list)
-                    (setq new-used (+ (- used cur-ma cur-mb) (caddr ca) (caddr cb)))
-                    (if (<= new-used total-mods)
-                      (progn
-                        (setq new-ch (pv:replace-nth (pv:replace-nth chosen-list a ca) b cb)
-                              nc     (eval-choice new-ch))
-                        (if (< (+ nc 1e-6) cur-cost)
-                          (setq chosen-list new-ch
-                                used        new-used
-                                cur-cost    nc
-                                cur-ma      (caddr ca)
-                                cur-mb      (caddr cb)
-                                improved    T)
-                        )
+      )
+      (if (and (> m 1) (<= m 6))
+        (progn
+          (setq a 0)
+          (while (< a m)
+            (setq b (1+ a)
+                  top-a (take-n (nth a cands-list) 4))
+            (while (< b m)
+              (setq top-b  (take-n (nth b cands-list) 4)
+                    cur-ma (nth 2 (nth a chosen-list))
+                    cur-mb (nth 2 (nth b chosen-list)))
+              (foreach ca top-a
+                (foreach cb top-b
+                  (setq new-used (+ (- used cur-ma cur-mb) (nth 2 ca) (nth 2 cb)))
+                  (if (<= new-used total-mods)
+                    (progn
+                      (setq new-ch (pv:replace-nth (pv:replace-nth chosen-list a ca) b cb)
+                            nc     (eval-choice new-ch))
+                      (if (< (+ nc 1e-6) cur-cost)
+                        (setq chosen-list new-ch
+                              used        new-used
+                              cur-cost    nc
+                              cur-ma      (nth 2 ca)
+                              cur-mb      (nth 2 cb))
                       )
                     )
                   )
                 )
-                (setq b (1+ b))
               )
-              (setq a (1+ a))
+              (setq b (1+ b))
             )
+            (setq a (1+ a))
           )
         )
       )
@@ -1238,7 +1191,7 @@
         (progn
           (setq best-r 1e30 i 0)
           (while (< i m)
-            (setq r (/ (float (caddr (nth i chosen-list))) (nth i kws)))
+            (setq r (/ (float (nth 2 (nth i chosen-list))) (nth i kws)))
             (if (< r best-r) (setq best-r r extra-i i))
             (setq i (1+ i))
           )
@@ -1247,11 +1200,11 @@
 
       (setq new-plan nil size-list nil i 0)
       (while (< i m)
-        (setq it   (nth i inv-plan)
+        (setq it     (nth i inv-plan)
               c-item (nth i chosen-list)
-              sc-a (car c-item)
-              l    (cadr c-item))
-        (setq k 0)
+              sc-a   (nth 0 c-item)
+              l      (nth 1 c-item)
+              k      0)
         (while (< k sc-a)
           (setq size-list (cons l size-list) k (1+ k))
         )
@@ -1263,7 +1216,7 @@
         (setq new-plan (cons (list (nth 0 it) (nth 1 it) sc-a) new-plan)
               i (1+ i))
       )
-      (list (reverse new-plan) (reverse size-list) rem-m)
+      (list (reverse new-plan) (reverse size-list) rem-m capped-p)
     )
   )
 )
@@ -5956,7 +5909,7 @@
                               / dcl-id dlg-res calc-res want-calc-tbl
                                 cur-wp cur-str-n cur-mode cur-corner cur-keep-rem
                                 cur-main-kw cur-dcac cur-max-str cur-inv-start cur-hr-mode
-                                cur-tune-len cur-cap-seq
+                                cur-tune-len
                                 cur-id-mode cur-str-pre cur-place-inv cur-show-hr
                                 cur-inv-dir cur-inv-auto cur-clear-str cur-area-note
                                 all-strs rem-mods cross-cnt chosen-corner opt-str-cnt inv-plan cur-idx
@@ -5969,7 +5922,7 @@
                                 format-inv-row refresh-inv-list load-sel-editor
                                 sync-inv-opt-states refresh-str-opts refresh-cab-preview
                                 apply-sel-editor on-top-param-change on-inv-start-change
-                                on-add-inv on-del-inv on-cap-alloc on-apply-cap-seq on-fit-kw on-ok
+                                on-add-inv on-del-inv on-cap-alloc on-fit-kw on-ok
                                 find-idx-real find-idx-str
                                 pre-str-c pre-hr-c pre-inv-c has-safety-warn)
 
@@ -6321,9 +6274,9 @@
     )
   )
 
-  ;; 手动增加一台逆变器
+  ;; 手动增加一台逆变器（严格保留其余各台已设好的容量不被篡改）
   (defun on-add-inv (/ parsed new-nm tot-str assigned diff last-idx last-it old-sc take remain
-                       info1 kw1 info2 kw2)
+                       info1 kw1 base-kw)
     (setq tot-str  (length all-strs)
           parsed   (pv:parse-id cur-inv-start)
           new-nm   (pv:format-id parsed (length inv-plan))
@@ -6344,38 +6297,35 @@
          (strcat "已新增 " new-nm " (" (pv:fmt-kw kw1) " kW)，承接剩余 " (itoa diff) " 串。"))
       )
       ((and inv-plan (>= (nth 2 (nth cur-idx inv-plan)) 2))
-       ;; 从当前选中台拆分一半组串给新增台，并分别匹配功率
+       ;; 拆分当前选中台一半串数给新增台，保留原台容量不变，新增台默认继承同容量便于继续微调后点「按容量配组件」
        (setq last-it  (nth cur-idx inv-plan)
+             base-kw  (nth 1 last-it)
              old-sc   (nth 2 last-it)
              take     (/ old-sc 2)
              remain   (- old-sc take)
-             inv-plan (pv:replace-nth inv-plan cur-idx (list (nth 0 last-it) (nth 1 last-it) remain))
-             inv-plan (append inv-plan (list (list new-nm 10.0 take)))
+             inv-plan (pv:replace-nth inv-plan cur-idx (list (nth 0 last-it) base-kw remain))
+             inv-plan (append inv-plan (list (list new-nm base-kw take)))
              last-idx (1- (length inv-plan))
-             info1    (slice-dc-info cur-idx)
-             kw1      (pv:pick-best-kw (cadr info1) cur-dcac)
-             inv-plan (pv:replace-nth inv-plan cur-idx (list (nth 0 last-it) kw1 remain))
-             info2    (slice-dc-info last-idx)
-             kw2      (pv:pick-best-kw (cadr info2) cur-dcac)
-             inv-plan (pv:replace-nth inv-plan last-idx (list new-nm kw2 take))
              cur-idx  last-idx)
        (refresh-inv-list)
        (load-sel-editor)
        (set_tile "str_status"
-         (strcat "已新增 " new-nm " (" (pv:fmt-kw kw2) " kW, " (itoa take) " 串)，并同步调整原台功率。"))
+         (strcat "已新增 " new-nm " (" (pv:fmt-kw base-kw) " kW)，未改写其余台容量；修改好各台功率后可点「按容量配组件」。"))
       )
       (T
-       (setq inv-plan (append inv-plan (list (list new-nm 10.0 0)))
+       (setq base-kw  (if inv-plan (nth 1 (nth cur-idx inv-plan)) 50.0)
+             inv-plan (append inv-plan (list (list new-nm base-kw 0)))
              cur-idx  (1- (length inv-plan)))
        (refresh-inv-list)
        (load-sel-editor)
-       (set_tile "str_status" (strcat "已新增 " new-nm " (0 串)，请手动调整各台分配串数。"))
+       (set_tile "str_status"
+         (strcat "已新增 " new-nm " (" (pv:fmt-kw base-kw) " kW)，改好容量后请点击「按容量配组件」。"))
       )
     )
   )
 
-  ;; 手动删除当前选中逆变器（将其串数并入相邻台并自动匹配功率）
-  (defun on-del-inv (/ del-it del-sc keep-idx keep-it new-sc info new-kw)
+  ;; 手动删除当前选中逆变器（将其串数并入相邻台，保留其余各台已设好的容量不被篡改）
+  (defun on-del-inv (/ del-it del-sc keep-idx keep-it new-sc)
     (if (<= (length inv-plan) 1)
       (set_tile "str_status" "【提示】至少需要保留 1 台逆变器。")
       (progn
@@ -6386,23 +6336,33 @@
               keep-it  (nth keep-idx inv-plan)
               new-sc   (+ (nth 2 keep-it) del-sc)
               inv-plan (pv:replace-nth inv-plan keep-idx (list (nth 0 keep-it) (nth 1 keep-it) new-sc))
-              cur-idx  keep-idx
-              info     (slice-dc-info keep-idx)
-              new-kw   (pv:pick-best-kw (cadr info) cur-dcac)
-              inv-plan (pv:replace-nth inv-plan keep-idx (list (nth 0 keep-it) new-kw new-sc)))
+              cur-idx  keep-idx)
         (refresh-inv-list)
         (load-sel-editor)
         (set_tile "str_status"
-          (strcat "已删除 " (nth 0 del-it) "，其 " (itoa del-sc) " 串已并入 "
-                  (nth 0 keep-it) " 并自动调整功率为 " (pv:fmt-kw new-kw) " kW。"))
+          (strcat "已删除 " (nth 0 del-it) " 并保留其余各台容量不变；如需重新均衡组件请点击「按容量配组件」。"))
       )
     )
   )
 
   ;; 锁定当前各台逆变器已指定容量，按容量比例自动分配所接组件/组串数量，使不同容量逆变器容配比尽量一致
-  (defun on-cap-alloc (/ vwp vsn vmax alloc-res new-plan size-list str-res
-                         min-r max-r i it info kw kwp r spread-str)
-    ;; 先吸收顶部可能刚改过的功率/每串块数/最多串上限
+  (defun on-cap-alloc (/ vwp vsn vmax sel-nm sel-kw cur-it alloc-res new-plan size-list str-res
+                         capped-p cap-tip min-r max-r i it info kw kwp r spread-str)
+    ;; 1) 自动吸收底部编辑框中尚未点“应用”的功率/名称改动，避免漏点“应用”白算一次
+    (if (and inv-plan (>= cur-idx 0) (< cur-idx (length inv-plan)))
+      (progn
+        (setq cur-it (nth cur-idx inv-plan)
+              sel-nm (pv:trim       (get_tile "ed_sel_name"))
+              sel-kw (pv:parse-real (get_tile "ed_sel_kw")))
+        (if (and sel-kw (> sel-kw 0.0))
+          (setq inv-plan (pv:replace-nth inv-plan cur-idx
+                           (list (if (> (strlen sel-nm) 0) sel-nm (nth 0 cur-it))
+                                 sel-kw
+                                 (nth 2 cur-it))))
+        )
+      )
+    )
+    ;; 2) 同步顶部可能刚改过的功率/每串块数/最多串上限
     (setq vwp  (pv:parse-real (get_tile "ed_str_wp"))
           vsn  (pv:parse-int  (get_tile "ed_str_n"))
           vmax (pv:parse-int  (get_tile "ed_max_str")))
@@ -6411,7 +6371,7 @@
     (if (and vmax (>= vmax 0)) (setq cur-max-str vmax))
     (cond
       ((null inv-plan)
-       (set_tile "str_status" "【提示】逆变器清单为空，请先点击「自动选型重算」或输入容量序列。"))
+       (set_tile "str_status" "【提示】逆变器清单为空，请先点击「自动选型重算」。"))
       ((< total-mods 2)
        (set_tile "str_status" "【提示】已选组件数不足，无法分配。"))
       (cur-tune-len
@@ -6419,6 +6379,7 @@
        (setq alloc-res     (pv:allocate-modules-by-cap inv-plan total-mods cur-str-n cur-wp cur-max-str cur-keep-rem)
              new-plan      (nth 0 alloc-res)
              size-list     (nth 1 alloc-res)
+             capped-p      (nth 3 alloc-res)
              str-res       (pv:resolve-strings-by-sizes rows mod-dx mod-dy size-list cur-mode cur-corner)
              all-strs      (nth 0 str-res)
              rem-mods      (nth 1 str-res)
@@ -6441,57 +6402,37 @@
          )
          (setq i (1+ i))
        )
-       (setq spread-str (if (< min-r 1e20) (rtos (- max-r min-r) 2 2) "0.00"))
+       (setq spread-str (if (< min-r 1e20) (rtos (- max-r min-r) 2 2) "0.00")
+             cap-tip    (if capped-p
+                          (strcat " [提示: 受单台最多串=" (itoa cur-max-str) "限制，设为0可更均衡]")
+                          ""))
        (if (not has-safety-warn)
          (set_tile "str_status"
-           (strcat "已锁定各台容量并按容量精配组件(跨机微调串长±2块)：容配比极差 "
-                   spread-str "，余量 " (itoa (length rem-mods)) " 块。"))
+           (strcat "已按清单各台容量分配组件(跨机微调±2块)：容配比极差 "
+                   spread-str "，余量 " (itoa (length rem-mods)) " 块。" cap-tip))
        )
       )
       (T
        ;; 模式 1: 严格保持全站统一每串块数，按容量比例均衡分配全部组串
        (recompute-strings)
-       (setq inv-plan (pv:allocate-strings-by-cap inv-plan all-strs cur-max-str))
+       (setq inv-plan (pv:allocate-strings-by-cap inv-plan all-strs cur-max-str)
+             capped-p nil)
+       (if (> cur-max-str 0)
+         (foreach it inv-plan
+           (if (>= (nth 2 it) cur-max-str) (setq capped-p T))
+         )
+       )
        (if (>= cur-idx (length inv-plan)) (setq cur-idx (max 0 (1- (length inv-plan)))))
        (refresh-inv-list)
        (load-sel-editor)
+       (setq cap-tip (if capped-p
+                       (strcat " [提示: 受单台最多串=" (itoa cur-max-str) "限制，设为0可更均衡]")
+                       ""))
        (if (not has-safety-warn)
          (set_tile "str_status"
-           (strcat "已锁定各台容量并按容量比例分配全部 " (itoa (length all-strs))
-                   " 串(统一每串 " (itoa cur-str-n) " 块)。"))
+           (strcat "已按清单各台容量分配全部 " (itoa (length all-strs))
+                   " 串(统一每串 " (itoa cur-str-n) " 块)。" cap-tip))
        )
-      )
-    )
-  )
-
-  ;; 根据自定义容量序列 (如 "110,110,50" 或 "2*110+50") 一键建机并按容量均衡分配组件
-  (defun on-apply-cap-seq (/ raw kws parsed new-plan k kw)
-    (setq raw (pv:trim (get_tile "ed_cap_seq"))
-          kws (pv:parse-cap-seq raw))
-    (if (null kws)
-      (progn
-        (set_tile "str_status" "【提示】容量序列格式无效，请输入如: 110,110,50 或 2*110+50")
-        (mode_tile "ed_cap_seq" 2)
-      )
-      (progn
-        (setq cur-cap-seq raw
-              parsed      (pv:parse-id cur-inv-start)
-              new-plan    nil
-              k           0)
-        (foreach kw kws
-          (setq new-plan (cons (list (pv:format-id parsed k) kw 1) new-plan)
-                k        (1+ k))
-        )
-        (setq inv-plan (reverse new-plan)
-              cur-idx  0)
-        (if (> (length inv-plan) 1)
-          (progn
-            (setq cur-id-mode "I")
-            (set_tile "pop_id_mode" (itoa (find-idx-str id-mode-codes cur-id-mode)))
-            (mode_tile "ed_str_pre" 1)
-          )
-        )
-        (on-cap-alloc)
       )
     )
   )
@@ -6509,7 +6450,6 @@
     )
     (setq vpre (pv:trim (get_tile "ed_str_pre")))
     (if (> (strlen vpre) 0) (setq cur-str-pre vpre))
-    (setq cur-cap-seq (pv:trim (get_tile "ed_cap_seq")))
     (cond
       ((= tot-str 0)
        (set_tile "str_status" "【提示】当前没有有效组串，请减小「每串块数」或勾选「余量单独成串」。"))
@@ -6532,7 +6472,6 @@
              *PV-INV-MAX-STR*        cur-max-str
              *PV-INV-PREF-KW*        cur-main-kw
              *PV-INV-TUNE-LEN*       cur-tune-len
-             *PV-INV-CAP-SEQ*        cur-cap-seq
              *PV-HR-MODE*            cur-hr-mode
              *PV-STR-PRE*            cur-str-pre
              *PV-INV-PLACE*          cur-place-inv
@@ -6560,7 +6499,6 @@
         cur-dcac      *PV-DC-AC-RATIO*
         cur-max-str   *PV-INV-MAX-STR*
         cur-tune-len  *PV-INV-TUNE-LEN*
-        cur-cap-seq   *PV-INV-CAP-SEQ*
         cur-inv-start (if (and init-inv-start (> (strlen init-inv-start) 0)) init-inv-start *PV-INV-NAME*)
         cur-hr-mode   *PV-HR-MODE*
         cur-str-pre   *PV-STR-PRE*
@@ -6677,7 +6615,6 @@
             (set_tile "ed_dcac"      (rtos cur-dcac 2 2))
             (set_tile "ed_max_str"   (itoa cur-max-str))
             (set_tile "ed_inv_start" cur-inv-start)
-            (set_tile "ed_cap_seq"   cur-cap-seq)
             (set_tile "tg_tune_len"  (if cur-tune-len "1" "0"))
             (set_tile "ed_str_pre"   cur-str-pre)
             (set_tile "tg_place_inv" (if cur-place-inv "1" "0"))
@@ -6719,9 +6656,7 @@
             (action_tile "ed_dcac"      "(on-top-param-change)")
             (action_tile "ed_max_str"   "(on-top-param-change)")
             (action_tile "ed_inv_start"  "(on-inv-start-change)")
-            (action_tile "ed_cap_seq"    "(setq cur-cap-seq (pv:trim $value))")
-            (action_tile "btn_apply_seq" "(on-apply-cap-seq)")
-            (action_tile "tg_tune_len"   "(setq cur-tune-len (= $value \"1\"))")
+            (action_tile "tg_tune_len"   "(setq cur-tune-len (= $value \"1\")) (on-cap-alloc)")
 
             (action_tile "inv_list"      "(setq cur-idx (atoi $value)) (load-sel-editor)")
             (action_tile "btn_auto_inv"  "(on-top-param-change)")

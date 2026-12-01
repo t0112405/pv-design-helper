@@ -285,7 +285,7 @@ pv_str_top : boxed_column {
 }
 
 pv_str_inv_cfg : boxed_column {
-  label = "逆变器选型与按容量配组件 (支持方案A自动选型 或 指定各台容量自动均衡容配比)";
+  label = "逆变器自动选型参数 (可在下方清单直接修改各台容量后点击“按容量配组件”)";
   : row {
     : popup_list {
       key = "pop_main_kw";
@@ -309,26 +309,6 @@ pv_str_inv_cfg : boxed_column {
       label = "起始编号:";
       edit_width = 10;
       edit_limit = 24;
-    }
-  }
-  : row {
-    : edit_box {
-      key = "ed_cap_seq";
-      label = "指定各台容量(如110,50):";
-      edit_width = 18;
-      edit_limit = 80;
-    }
-    : button {
-      key = "btn_apply_seq";
-      label = "按序列建机并配组件";
-      width = 20;
-      fixed_width = true;
-    }
-    : toggle {
-      key = "tg_tune_len";
-      label = "跨机微调串长(±2块)";
-      value = "1";
-      width = 24;
     }
   }
 }
@@ -405,17 +385,20 @@ pv_string_dlg_s : dialog {
   : pv_str_top {}
   : pv_str_inv_cfg {}
   : boxed_column {
-    label = "逆变器配置清单";
+    label = "逆变器配置清单 (改好各台容量后点右侧“按容量配组件”)";
     : row {
       : list_box { key = "inv_list"; width = 64; height = 4; fixed_width_font = true; }
       : pv_str_inv_btns {}
     }
-    : text { key = "txt_inv_tot"; label = "合计"; width = 82; }
+    : row {
+      : text   { key = "txt_inv_tot"; label = "合计"; width = 58; }
+      : toggle { key = "tg_tune_len"; label = "跨机微调串长(±2块)"; value = "1"; width = 22; }
+    }
   }
   : pv_str_edit {}
   : pv_str_cab_bar {}
   : pv_str_opts {}
-  : text { key = "str_status"; label = "提示: 逆变器参数已自动匹配，可直接确定或点击电缆计算书复核。"; width = 82; }
+  : text { key = "str_status"; label = "提示: 逆变器参数已自动匹配，可直接修改各台容量后点击「按容量配组件」。"; width = 82; }
   : pv_str_btns {}
 }
 
@@ -425,17 +408,20 @@ pv_string_dlg : dialog {
   : pv_str_top {}
   : pv_str_inv_cfg {}
   : boxed_column {
-    label = "逆变器配置清单 (点击行可手动修改该台功率与串数)";
+    label = "逆变器配置清单 (选中行改好各台容量后，点右侧“按容量配组件”自动均衡容配比)";
     : row {
       : list_box { key = "inv_list"; width = 76; height = 6; fixed_width_font = true; }
       : pv_str_inv_btns {}
     }
-    : text { key = "txt_inv_tot"; label = "合计"; width = 88; }
+    : row {
+      : text   { key = "txt_inv_tot"; label = "合计"; width = 64; }
+      : toggle { key = "tg_tune_len"; label = "跨机微调串长(±2块)"; value = "1"; width = 22; }
+    }
   }
   : pv_str_edit {}
   : pv_str_cab_bar {}
   : pv_str_opts {}
-  : text { key = "str_status"; label = "提示: 逆变器数量与功率已根据组件数自动匹配，可直接确定或打开详细计算书。"; width = 88; }
+  : text { key = "str_status"; label = "提示: 修改下方各台容量后，点击「按容量配组件」自动均衡分配组件数。"; width = 88; }
   : pv_str_btns {}
 }
 
@@ -445,17 +431,20 @@ pv_string_dlg_l : dialog {
   : pv_str_top {}
   : pv_str_inv_cfg {}
   : boxed_column {
-    label = "逆变器配置清单 (宽屏视图)";
+    label = "逆变器配置清单 (宽屏视图 - 改好各台容量后点右侧“按容量配组件”)";
     : row {
       : list_box { key = "inv_list"; width = 94; height = 10; fixed_width_font = true; }
       : pv_str_inv_btns {}
     }
-    : text { key = "txt_inv_tot"; label = "合计"; width = 106; }
+    : row {
+      : text   { key = "txt_inv_tot"; label = "合计"; width = 82; }
+      : toggle { key = "tg_tune_len"; label = "跨机微调串长(±2块)"; value = "1"; width = 22; }
+    }
   }
   : pv_str_edit {}
   : pv_str_cab_bar {}
   : pv_str_opts {}
-  : text { key = "str_status"; label = "提示: 逆变器数量与功率已根据组件数自动匹配，可直接确定或打开详细计算书。"; width = 106; }
+  : text { key = "str_status"; label = "提示: 修改下方各台容量后，点击「按容量配组件」自动均衡分配组件数。"; width = 106; }
   : pv_str_btns {}
 }
 
