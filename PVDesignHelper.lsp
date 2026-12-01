@@ -2998,7 +2998,8 @@
 )
 
 ;; 对单个连续子块（或普通 rows）按走线方式 S/U/Z 切分整串与余量
-(defun pv:chunk-rows-single-zone (z-rows str-n str-mode corner / orows chunk-res flat r-idx)
+;; 改进: 在 S 模式下对双排紧邻子块，若单排不能被 str-n 整除则优先按紧凑双排小矩形块切分，令每串抱团且余量集中在一侧
+(defun pv:chunk-rows-single-zone (z-rows str-n str-mode corner / orows chunk-res flat r-idx r it use-2row-block)
   (setq orows (pv:orient-rows-for-corner z-rows corner))
   (cond
     ((= str-mode "U")
@@ -3012,17 +3013,177 @@
      (setq chunk-res (pv:chunk-list (reverse flat) str-n))
     )
     (T ; 默认 S 蛇形往复
-     (setq flat nil r-idx 0)
-     (foreach r orows
-       (foreach it (if (= (rem r-idx 2) 0) r (reverse r))
-         (setq flat (cons it flat))
+     ;; 双排紧邻且单排无法整除 str-n 时，采用紧凑双排块切分避免蛇形折尾与跨排分散
+     (setq use-2row-block
+       (and (= (length orows) 2)
+            (>= str-n 4)
+            (>= (length (car orows)) (/ str-n 2))
+            (>= (length (cadr orows)) (- str-n (/ str-n 2)))
+            (or (/= (rem (length (car orows)) str-n) 0)
+                (/= (rem (length (cadr orows)) str-n) 0))))
+     (if use-2row-block
+       (setq chunk-res (pv:build-u-strings orows str-n))
+       (progn
+         (setq flat nil r-idx 0)
+         (foreach r orows
+           (foreach it (if (= (rem r-idx 2) 0) r (reverse r))
+             (setq flat (cons it flat))
+           )
+           (setq r-idx (1+ r-idx))
+         )
+         (setq chunk-res (pv:chunk-list (reverse flat) str-n))
        )
-       (setq r-idx (1+ r-idx))
      )
-     (setq chunk-res (pv:chunk-list (reverse flat) str-n))
     )
   )
   chunk-res
+)
+
+;; 给定上一个子块出口坐标 last-pt=(u v)，从目标子块 z-rows 四个角中挑选入口最近的一角，杜绝东头直跨西头
+(defun pv:pick-nearest-zone-corner (z-rows last-pt fallback-corner / r-top r-bot cands best-c best-d item pt d)
+  (if (or (null last-pt) (null z-rows))
+    fallback-corner
+    (progn
+      (setq r-top (car z-rows)
+            r-bot (last z-rows)
+            cands (list (list "NW" (car r-top))
+                        (list "NE" (last r-top))
+                        (list "SW" (car r-bot))
+                        (list "SE" (last r-bot)))
+            best-c fallback-corner
+            best-d 1e30)
+      (foreach item cands
+        (setq pt (cadr item))
+        (if pt
+          (progn
+            (setq d (+ (abs (- (nth 3 pt) (car last-pt)))
+                       (abs (- (nth 4 pt) (cadr last-pt)))))
+            (if (< d best-d)
+              (setq best-d d best-c (car item))
+            )
+          )
+        )
+      )
+      best-c
+    )
+  )
+)
+
+;; 将一个紧凑组件团块按空间最近邻排成最短连续折线（从边缘端点出发，减少折回）
+(defun pv:order-cluster-nearest (mods / seed best-s m s-val pool res cur best-m best-d d next-pool)
+  (if (<= (length mods) 2)
+    mods
+    (progn
+      ;; 选最西北边缘块作起点
+      (setq seed (car mods) best-s (- (nth 3 seed) (nth 4 seed)))
+      (foreach m (cdr mods)
+        (setq s-val (- (nth 3 m) (nth 4 m)))
+        (if (< s-val best-s) (setq best-s s-val seed m))
+      )
+      (setq pool nil)
+      (foreach m mods
+        (if (not (equal m seed)) (setq pool (cons m pool)))
+      )
+      (setq res (list seed) cur seed)
+      (while pool
+        (setq best-m (car pool) best-d 1e30)
+        (foreach m pool
+          (setq d (+ (abs (- (nth 3 m) (nth 3 cur))) (abs (- (nth 4 m) (nth 4 cur)))))
+          (if (< d best-d) (setq best-d d best-m m))
+        )
+        (setq res (cons best-m res) cur best-m next-pool nil)
+        (foreach m pool
+          (if (not (equal m best-m)) (setq next-pool (cons m next-pool)))
+        )
+        (setq pool next-pool)
+      )
+      (reverse res)
+    )
+  )
+)
+
+;; 方案 B: 零散余量 2D 紧凑抱团生长算法（严禁跨越 >4 块组件跨度远距硬拼，孤立零头留作未成串红圈提示）
+;; 返回: (list formed-strings remaining-mods)
+(defun pv:cluster-leftovers-compact (leftovers str-n mod-dx mod-dy keep-rem-p
+                                     / max-step pool formed isolated seed best-s m s-val
+                                       grp growing best-m best-d best-score d-near g d cx cy cu cv
+                                       next-pool)
+  (if (null leftovers)
+    (list nil nil)
+    (progn
+      (setq max-step (* 4.2 (max mod-dx mod-dy))
+            pool     leftovers
+            formed   nil
+            isolated nil)
+      (while pool
+        ;; 选当前剩余池最外缘一块作为生长种子
+        (setq seed (car pool) best-s (+ (nth 3 seed) (- (nth 4 seed))))
+        (foreach m (cdr pool)
+          (setq s-val (+ (nth 3 m) (- (nth 4 m))))
+          (if (< s-val best-s) (setq best-s s-val seed m))
+        )
+        (setq next-pool nil)
+        (foreach m pool
+          (if (not (equal m seed)) (setq next-pool (cons m next-pool)))
+        )
+        (setq pool    next-pool
+              grp     (list seed)
+              cu      (nth 3 seed)
+              cv      (nth 4 seed)
+              growing T)
+        (while (and growing pool (< (length grp) str-n))
+          (setq cx (/ cu (float (length grp)))
+                cy (/ cv (float (length grp)))
+                best-m nil
+                best-score 1e30)
+          (foreach m pool
+            ;; 计算候选组件到当前团块中最近一块的真实距离，严格校验 <= max-step
+            (setq d-near 1e30)
+            (foreach g grp
+              (setq d (+ (abs (- (nth 3 m) (nth 3 g))) (abs (- (nth 4 m) (nth 4 g)))))
+              (if (< d d-near) (setq d-near d))
+            )
+            (if (<= d-near max-step)
+              (progn
+                ;; 优先选紧邻团块且靠近团块质心的组件，令形状高度抱团
+                (setq s-val (+ d-near (* 0.35 (+ (abs (- (nth 3 m) cx)) (abs (- (nth 4 m) cy))))))
+                (if (< s-val best-score)
+                  (setq best-score s-val best-m m)
+                )
+              )
+            )
+          )
+          (if best-m
+            (progn
+              (setq grp (cons best-m grp)
+                    cu  (+ cu (nth 3 best-m))
+                    cv  (+ cv (nth 4 best-m))
+                    next-pool nil)
+              (foreach m pool
+                (if (not (equal m best-m)) (setq next-pool (cons m next-pool)))
+              )
+              (setq pool next-pool)
+            )
+            (setq growing nil)
+          )
+        )
+        (cond
+          ((= (length grp) str-n)
+           (setq formed (cons (pv:order-cluster-nearest grp) formed))
+          )
+          ((and keep-rem-p (>= (length grp) 2))
+           ;; 即便勾选了余量成串，也仅把相邻紧凑的小岛独立成串，绝不把远隔天窗的两端硬拼在一起
+           (setq formed (cons (pv:order-cluster-nearest grp) formed))
+          )
+          (T
+           ;; 方案 B: 凑不够整串的孤立组件全部留作未成串余量（红圈提示）
+           (foreach m grp (setq isolated (cons m isolated)))
+          )
+        )
+      )
+      (list (reverse formed) (reverse isolated))
+    )
+  )
 )
 
 ;; 统计全部组串中跨通道（相邻组件间距超过单块+280mm）的跳转次数
@@ -3045,17 +3206,16 @@
   cnt
 )
 
-;; 通道隔离优先成串算法：先在各无通道子块内独立完成整串，再将相邻子块余量就近拼接
+;; 基于预缓存 zone-bands 的通道隔离+紧凑抱团成串算法（避免 4 角比选重复划分区域）
 ;; 返回 (list all-strs rem-mods full-cnt cross-aisle-cnt)
-(defun pv:compute-strings-from-rows (rows mod-dx mod-dy str-n str-mode corner keep-rem-p
-                                     / zone-bands ordered-bands b-idx z-band z-ord
-                                       z-res zone-fulls leftovers it rem-chunk
-                                       full-strs rem-mods all-strs cross-cnt)
-  (setq zone-bands (pv:partition-rows-to-zones rows mod-dx mod-dy str-mode))
-  ;; 按起串角落排序各排带与带内各子块（带间蛇形顺序，令余量相邻最近）
+(defun pv:compute-strings-from-zones (zone-bands mod-dx mod-dy str-n str-mode corner keep-rem-p
+                                      / ordered-bands b-idx z-band z-ord z z-corner last-pt
+                                        z-res zone-fulls leftovers s it clust-res
+                                        full-strs rem-mods all-strs cross-cnt)
   (setq ordered-bands (if (or (= corner "SW") (= corner "SE")) (reverse zone-bands) zone-bands)
         zone-fulls    nil
         leftovers     nil
+        last-pt       nil
         b-idx         0)
 
   (foreach z-band ordered-bands
@@ -3066,29 +3226,38 @@
       )
     )
     (foreach z z-ord
-      (setq z-res (pv:chunk-rows-single-zone (nth 2 z) str-n str-mode corner))
+      (setq z-corner (if last-pt (pv:pick-nearest-zone-corner (nth 2 z) last-pt corner) corner)
+            z-res    (pv:chunk-rows-single-zone (nth 2 z) str-n str-mode z-corner))
       (foreach s (car z-res)
         (setq zone-fulls (cons s zone-fulls))
       )
       (foreach it (cadr z-res)
         (setq leftovers (cons it leftovers))
       )
+      (cond
+        ((cadr z-res)
+         (setq it (last (cadr z-res)) last-pt (list (nth 3 it) (nth 4 it))))
+        ((car z-res)
+         (setq it (last (last (car z-res))) last-pt (list (nth 3 it) (nth 4 it))))
+      )
     )
     (setq b-idx (1+ b-idx))
   )
 
-  ;; 将各子块未能整除的余量按空间邻近顺序合并成整串，最大限度减少跨通道
-  (setq rem-chunk (pv:chunk-list (reverse leftovers) str-n)
-        full-strs (append (reverse zone-fulls) (car rem-chunk))
-        rem-mods  (cadr rem-chunk)
-        all-strs  full-strs)
-
-  (if (and keep-rem-p (> (length rem-mods) 0))
-    (setq all-strs (append full-strs (list rem-mods))
-          rem-mods nil)
-  )
-  (setq cross-cnt (pv:count-aisle-crossings all-strs mod-dx mod-dy))
+  ;; 方案 B: 对各子块剩余组件做 2D 紧凑抱团生长，严禁跨远距硬拼
+  (setq clust-res (pv:cluster-leftovers-compact (reverse leftovers) str-n mod-dx mod-dy keep-rem-p)
+        full-strs (append (reverse zone-fulls) (car clust-res))
+        rem-mods  (cadr clust-res)
+        all-strs  full-strs
+        cross-cnt (pv:count-aisle-crossings all-strs mod-dx mod-dy))
   (list all-strs rem-mods (length full-strs) cross-cnt)
+)
+
+;; 兼容包装入口: 通道隔离优先成串算法
+(defun pv:compute-strings-from-rows (rows mod-dx mod-dy str-n str-mode corner keep-rem-p)
+  (pv:compute-strings-from-zones
+    (pv:partition-rows-to-zones rows mod-dx mod-dy str-mode)
+    mod-dx mod-dy str-n str-mode corner keep-rem-p)
 )
 
 ;; 评估单条组串走线质量 -> (list cross-cnt jumps turns ortho-len)
@@ -3214,8 +3383,8 @@
                                   / base-m s-rows s-cols best-s best-m changed
                                     c r-ord c-ord cand cm)
   (setq base-m (pv:string-wire-metrics smods mod-dx mod-dy))
-  ;; 仅当单串存在折回 (turns > 0) 或跳接 (jumps > 0) 时才尝试独立调整起串角
-  (if (and (= (nth 1 base-m) 0) (= (nth 2 base-m) 0))
+  ;; 无跨通道、无跳接且至多 2 次规整折向（直线或紧凑 U 形）直接跳过 8 方向重排，大幅提速并保护紧致块形
+  (if (and (= (nth 0 base-m) 0) (= (nth 1 base-m) 0) (<= (nth 2 base-m) 2))
     (list smods nil)
     (progn
       (setq s-rows  (pv:group-smods-axis smods (* 0.45 mod-dy) T)
@@ -3257,17 +3426,18 @@
   (list tc tj tt tl)
 )
 
-;; 主起串角优选（AUTO 自动比选 4 角 / 或按指定角）+ 仅对出现折回的单串自动纠偏独立起串角
+;; 主起串角优选（AUTO 自动比选 4 角，且 zone-bands 仅划分一次复用提速 4 倍）+ 仅对异常串纠偏起串角
 ;; 返回 (list opt-all-strs rem-mods full-cnt final-cross-cnt chosen-corner opt-str-cnt tot-turns)
 (defun pv:resolve-strings-with-auto-opt (rows mod-dx mod-dy str-n str-mode corner-opt keep-rem-p
-                                         / best-corner best-res best-m c res m
+                                         / zone-bands best-corner best-res best-m c res m
                                            raw-strs rem-mods full-cnt
                                            opt-strs opt-cnt s opt-r final-m)
+  (setq zone-bands (pv:partition-rows-to-zones rows mod-dx mod-dy str-mode))
   (if (= corner-opt "AUTO")
     (progn
       (setq best-corner "NW" best-res nil best-m nil)
       (foreach c '("NW" "NE" "SW" "SE")
-        (setq res (pv:compute-strings-from-rows rows mod-dx mod-dy str-n str-mode c keep-rem-p)
+        (setq res (pv:compute-strings-from-zones zone-bands mod-dx mod-dy str-n str-mode c keep-rem-p)
               m   (pv:eval-strings-total (nth 0 res) mod-dx mod-dy))
         (if (or (null best-m) (pv:metric-better-p m best-m))
           (setq best-corner c best-res res best-m m)
@@ -3275,7 +3445,7 @@
       )
     )
     (setq best-corner corner-opt
-          best-res    (pv:compute-strings-from-rows rows mod-dx mod-dy str-n str-mode best-corner keep-rem-p))
+          best-res    (pv:compute-strings-from-zones zone-bands mod-dx mod-dy str-n str-mode best-corner keep-rem-p))
   )
 
   (setq raw-strs (nth 0 best-res)
@@ -3284,7 +3454,7 @@
         opt-strs nil
         opt-cnt  0)
 
-  ;; 逐串检查：无折回保持主优选起串角；出现折回则单串独立优化起串角
+  ;; 逐串检查：规整串直接保留；出现跳接或过多折回则单串独立优化起串角
   (foreach s raw-strs
     (setq opt-r (pv:optimize-single-string s mod-dx mod-dy)
           opt-strs (cons (car opt-r) opt-strs))
@@ -3337,13 +3507,17 @@
   (reverse flat)
 )
 
-;; 按通道隔离顺序与指定各串块数列表 size-list 切分组串 -> (list all-strs rem-mods full-cnt cross-cnt)
-(defun pv:compute-strings-by-sizes (rows mod-dx mod-dy size-list str-mode corner
-                                    / zone-bands ordered-bands b-idx z-band z-ord z it flat
-                                      rem-lst strs sz cur k cross-cnt)
-  (setq zone-bands    (pv:partition-rows-to-zones rows mod-dx mod-dy str-mode)
-        ordered-bands (if (or (= corner "SW") (= corner "SE")) (reverse zone-bands) zone-bands)
+;; 基于预缓存 zone-bands 按自定义串长列表 size-list 紧致切分组串（子块首尾最近衔接 + 双排块状抱团）
+;; 返回: (list all-strs rem-mods full-cnt cross-cnt)
+(defun pv:compute-strings-by-sizes-from-zones (zone-bands mod-dx mod-dy size-list str-mode corner
+                                               / ordered-bands b-idx z-band z-ord z z-corner z-rows
+                                                 orows r-top r-bot last-pt flat it rem-lst strs
+                                                 rem-sizes sz half k1 k2 s-top s-bot cur k cross-cnt)
+  (setq ordered-bands (if (or (= corner "SW") (= corner "SE")) (reverse zone-bands) zone-bands)
+        strs          nil
+        rem-sizes     size-list
         flat          nil
+        last-pt       nil
         b-idx         0)
   (foreach z-band ordered-bands
     (setq z-ord
@@ -3353,41 +3527,99 @@
       )
     )
     (foreach z z-ord
-      (foreach it (pv:flatten-rows-for-mode (nth 2 z) str-mode corner)
-        (setq flat (cons it flat))
+      (setq z-rows   (nth 2 z)
+            z-corner (if last-pt (pv:pick-nearest-zone-corner z-rows last-pt corner) corner)
+            orows    (pv:orient-rows-for-corner z-rows z-corner))
+      ;; 若没有待拼尾料且当前子块为 2 排紧邻（S/U 模式），直接按紧凑双排小矩形块切出各 sz
+      (if (and (null flat) (= (length orows) 2) (or (= str-mode "S") (= str-mode "U")))
+        (progn
+          (setq r-top (car orows) r-bot (cadr orows))
+          (while (and rem-sizes
+                      (>= (car rem-sizes) 4)
+                      (>= (length r-top) (/ (car rem-sizes) 2))
+                      (>= (length r-bot) (- (car rem-sizes) (/ (car rem-sizes) 2))))
+            (setq sz    (car rem-sizes)
+                  half  (/ sz 2)
+                  k1    half
+                  k2    (- sz half)
+                  s-top nil
+                  s-bot nil)
+            (while (> k1 0)
+              (setq s-top (cons (car r-top) s-top) r-top (cdr r-top) k1 (1- k1))
+            )
+            (while (> k2 0)
+              (setq s-bot (cons (car r-bot) s-bot) r-bot (cdr r-bot) k2 (1- k2))
+            )
+            (setq strs      (cons (append (reverse s-top) s-bot) strs)
+                  rem-sizes (cdr rem-sizes))
+          )
+          ;; 子块内剩余少量组件按双排紧邻顺序排入连续尾料，就近衔接下一个子块
+          (foreach it r-top (setq flat (cons it flat)))
+          (foreach it (reverse r-bot) (setq flat (cons it flat)))
+          (if flat
+            (setq it (car flat) last-pt (list (nth 3 it) (nth 4 it)))
+            (if strs (setq it (last (car strs)) last-pt (list (nth 3 it) (nth 4 it))))
+          )
+        )
+        (progn
+          (foreach it (pv:flatten-rows-for-mode z-rows str-mode z-corner)
+            (setq flat (cons it flat))
+          )
+          (if flat (setq it (car flat) last-pt (list (nth 3 it) (nth 4 it))))
+        )
+      )
+      ;; 若连续尾料已够切出后续串长，立即切出以保持与当前子块紧邻
+      (if (and flat rem-sizes (>= (length flat) (car rem-sizes)))
+        (progn
+          (setq rem-lst (reverse flat) flat nil)
+          (while (and rem-sizes (> (car rem-sizes) 0) (>= (length rem-lst) (car rem-sizes)))
+            (setq sz (car rem-sizes) cur nil k 0)
+            (while (< k sz)
+              (setq cur (cons (car rem-lst) cur) rem-lst (cdr rem-lst) k (1+ k))
+            )
+            (setq strs      (cons (reverse cur) strs)
+                  rem-sizes (cdr rem-sizes))
+          )
+          (setq flat (reverse rem-lst))
+          (if flat (setq it (car flat) last-pt (list (nth 3 it) (nth 4 it))))
+        )
       )
     )
     (setq b-idx (1+ b-idx))
   )
-  (setq rem-lst (reverse flat) strs nil)
-  (foreach sz size-list
-    (if (and (> sz 0) (>= (length rem-lst) sz))
-      (progn
-        (setq cur nil k 0)
-        (while (< k sz)
-          (setq cur     (cons (car rem-lst) cur)
-                rem-lst (cdr rem-lst)
-                k       (1+ k))
-        )
-        (setq strs (cons (reverse cur) strs))
-      )
+  ;; 末尾剩余组件再做最后切分
+  (setq rem-lst (reverse flat))
+  (while (and rem-sizes (> (car rem-sizes) 0) (>= (length rem-lst) (car rem-sizes)))
+    (setq sz (car rem-sizes) cur nil k 0)
+    (while (< k sz)
+      (setq cur (cons (car rem-lst) cur) rem-lst (cdr rem-lst) k (1+ k))
     )
+    (setq strs      (cons (reverse cur) strs)
+          rem-sizes (cdr rem-sizes))
   )
   (setq strs      (reverse strs)
         cross-cnt (pv:count-aisle-crossings strs mod-dx mod-dy))
   (list strs rem-lst (length strs) cross-cnt)
 )
 
-;; 按自定义串长列表 size-list 优选主起串角并纠偏折回单串（与 pv:resolve-strings-with-auto-opt 同返回格式）
+;; 兼容包装入口: 按自定义串长列表 size-list 切分组串
+(defun pv:compute-strings-by-sizes (rows mod-dx mod-dy size-list str-mode corner)
+  (pv:compute-strings-by-sizes-from-zones
+    (pv:partition-rows-to-zones rows mod-dx mod-dy str-mode)
+    mod-dx mod-dy size-list str-mode corner)
+)
+
+;; 按自定义串长列表 size-list 优选主起串角并纠偏折回单串（zone-bands 仅划分 1 次，4 倍提速）
 (defun pv:resolve-strings-by-sizes (rows mod-dx mod-dy size-list str-mode corner-opt
-                                    / best-corner best-res best-m c res m
+                                    / zone-bands best-corner best-res best-m c res m
                                       raw-strs rem-mods full-cnt
                                       opt-strs opt-cnt s opt-r final-m)
+  (setq zone-bands (pv:partition-rows-to-zones rows mod-dx mod-dy str-mode))
   (if (= corner-opt "AUTO")
     (progn
       (setq best-corner "NW" best-res nil best-m nil)
       (foreach c '("NW" "NE" "SW" "SE")
-        (setq res (pv:compute-strings-by-sizes rows mod-dx mod-dy size-list str-mode c)
+        (setq res (pv:compute-strings-by-sizes-from-zones zone-bands mod-dx mod-dy size-list str-mode c)
               m   (pv:eval-strings-total (nth 0 res) mod-dx mod-dy))
         (if (or (null best-m) (pv:metric-better-p m best-m))
           (setq best-corner c best-res res best-m m)
@@ -3395,7 +3627,7 @@
       )
     )
     (setq best-corner corner-opt
-          best-res    (pv:compute-strings-by-sizes rows mod-dx mod-dy size-list str-mode best-corner))
+          best-res    (pv:compute-strings-by-sizes-from-zones zone-bands mod-dx mod-dy size-list str-mode best-corner))
   )
   (setq raw-strs (nth 0 best-res)
         rem-mods (nth 1 best-res)
@@ -3412,36 +3644,171 @@
   (list opt-strs rem-mods full-cnt (nth 0 final-m) best-corner opt-cnt (nth 2 final-m))
 )
 
-;; 将组串内跨排/跨通道的斜向跳接转为规整直角正交折线（返回世界坐标点列）
-(defun pv:orthogonalize-string-pts (smods ang mod-dx mod-dy route-poly
-                                    / lpts prev it u1 v1 u2 v2 adu adv c1 c2 corner)
-  (if (<= (length smods) 1)
-    (mapcar '(lambda (it) (list (nth 1 it) (nth 2 it))) smods)
+;; 为单条组串生成精简矩形块列表 ((u0 u1 v0 v1) ...)，用于其他串跳线防穿串碰撞检测
+(defun pv:build-single-str-slabs (smods mod-dx mod-dy / s-rows)
+  (if (null smods)
+    nil
     (progn
-      (setq prev (car smods)
-            lpts (list (list (nth 3 prev) (nth 4 prev))))
+      (setq s-rows (pv:group-smods-axis smods (* 0.45 mod-dy) T))
+      (pv:build-mod-slabs s-rows mod-dx mod-dy)
+    )
+  )
+)
+
+;; 检查折线所有线段是否穿过给定组件矩形块列表（不豁免首尾段，专用于组串跳线防穿其他串）
+(defun pv:path-hits-modules-p (pts slabs / hit cur nxt)
+  (setq hit nil cur pts)
+  (while (and (not hit) (cdr cur))
+    (setq nxt (cdr cur))
+    (if (pv:seg-hits-modules-p (car cur) (car nxt) slabs)
+      (setq hit T)
+    )
+    (setq cur nxt)
+  )
+  hit
+)
+
+;; 组串内跳线避让其他串组件绕行：优先沿横向/竖向通道生成 3 段 U 形绕行，其次 4 段走廊绕行，严格保证全程不穿 other-slabs
+(defun pv:route-jump-avoid-slabs (p1 p2 route-poly chan-us chan-vs other-slabs
+                                  / u1 v1 u2 v2 best-p best-len cv cu cand clen
+                                    near-us near-vs u-br1 u-br2 v-br1 v-br2)
+  (setq u1 (car p1) v1 (cadr p1)
+        u2 (car p2) v2 (cadr p2)
+        best-p nil
+        best-len 1e30)
+  ;; 1) 3 段水平通道 U 形绕行: p1 -> (u1 cv) -> (u2 cv) -> p2
+  (foreach cv chan-vs
+    (setq cand (list p1 (list u1 cv) (list u2 cv) p2))
+    (if (and (or (null route-poly) (pv:path-inside-poly-p cand route-poly))
+             (not (pv:path-hits-modules-p cand other-slabs)))
+      (progn
+        (setq clen (+ (abs (- cv v1)) (abs (- u2 u1)) (abs (- v2 cv))))
+        (if (< clen best-len) (setq best-len clen best-p cand))
+      )
+    )
+  )
+  ;; 2) 3 段竖向通道 U 形绕行: p1 -> (cu v1) -> (cu v2) -> p2
+  (foreach cu chan-us
+    (setq cand (list p1 (list cu v1) (list cu v2) p2))
+    (if (and (or (null route-poly) (pv:path-inside-poly-p cand route-poly))
+             (not (pv:path-hits-modules-p cand other-slabs)))
+      (progn
+        (setq clen (+ (abs (- cu u1)) (abs (- v2 v1)) (abs (- u2 cu))))
+        (if (< clen best-len) (setq best-len clen best-p cand))
+      )
+    )
+  )
+  ;; 3) 若 3 段皆受挡，尝试邻近通道组合的 4 段 Z/S 形走廊绕行
+  (if (and (null best-p) chan-us chan-vs)
+    (progn
+      (setq u-br1 (pv:bracket-channels chan-us u1)
+            u-br2 (pv:bracket-channels chan-us u2)
+            v-br1 (pv:bracket-channels chan-vs v1)
+            v-br2 (pv:bracket-channels chan-vs v2)
+            near-us (list (car u-br1) (cadr u-br1) (car u-br2) (cadr u-br2))
+            near-vs (list (car v-br1) (cadr v-br1) (car v-br2) (cadr v-br2)))
+      (foreach cu near-us
+        (foreach cv near-vs
+          (if (and cu cv)
+            (progn
+              ;; 路线 A: p1 -> (u1 cv) -> (cu cv) -> (cu v2) -> p2
+              (setq cand (list p1 (list u1 cv) (list cu cv) (list cu v2) p2))
+              (if (and (or (null route-poly) (pv:path-inside-poly-p cand route-poly))
+                       (not (pv:path-hits-modules-p cand other-slabs)))
+                (progn
+                  (setq clen (+ (abs (- cv v1)) (abs (- cu u1)) (abs (- v2 cv)) (abs (- u2 cu))))
+                  (if (< clen best-len) (setq best-len clen best-p cand))
+                )
+              )
+              ;; 路线 B: p1 -> (cu v1) -> (cu cv) -> (u2 cv) -> p2
+              (setq cand (list p1 (list cu v1) (list cu cv) (list u2 cv) p2))
+              (if (and (or (null route-poly) (pv:path-inside-poly-p cand route-poly))
+                       (not (pv:path-hits-modules-p cand other-slabs)))
+                (progn
+                  (setq clen (+ (abs (- cu u1)) (abs (- cv v1)) (abs (- u2 cu)) (abs (- v2 cv))))
+                  (if (< clen best-len) (setq best-len clen best-p cand))
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  best-p
+)
+
+;; 将组串内跨排/跨通道跳接转为规整正交折线，且严格避让其他组串的组件（优先选不穿其他串的 L 拐角，必要时借通道绕行）
+;; 返回: (list world-pts cross-other-cnt)
+(defun pv:orthogonalize-string-pts (smods ang mod-dx mod-dy route-poly other-slabs chan-us chan-vs
+                                    / lpts prev it u1 v1 u2 v2 p1 p2 adu adv
+                                      is-jump c1 c2 ok1 ok2 det dp cross-other)
+  (if (<= (length smods) 1)
+    (list (mapcar '(lambda (it) (list (nth 1 it) (nth 2 it))) smods) 0)
+    (progn
+      (setq prev        (car smods)
+            lpts        (list (list (nth 3 prev) (nth 4 prev)))
+            cross-other 0)
       (foreach it (cdr smods)
         (setq u1  (nth 3 prev) v1 (nth 4 prev)
               u2  (nth 3 it)   v2 (nth 4 it)
+              p1  (list u1 v1) p2 (list u2 v2)
               adu (abs (- u2 u1))
-              adv (abs (- v2 v1)))
-        (if (and (> adu (* 0.35 mod-dx)) (> adv (* 0.35 mod-dy)))
-          (progn
-            ;; 跨排/跨通道错位跳转：插入位于区域内的直角拐点，避免斜拉长线
-            (setq c1 (list u1 v2)
-                  c2 (list u2 v1)
-                  corner (cond
-                           ((and route-poly (pv:path-inside-poly-p (list (list u1 v1) c1 (list u2 v2)) route-poly)) c1)
-                           ((and route-poly (pv:path-inside-poly-p (list (list u1 v1) c2 (list u2 v2)) route-poly)) c2)
-                           (T c1)))
-            (setq lpts (cons corner lpts))
+              adv (abs (- v2 v1))
+              is-jump (or (> adu (* 1.15 mod-dx))
+                          (> adv (* 1.15 mod-dy))
+                          (and (> adu (* 0.35 mod-dx)) (> adv (* 0.35 mod-dy)))))
+        (cond
+          ;; 常规紧邻组件：直连，零额外开销
+          ((not is-jump)
+           (setq lpts (cons p2 lpts))
+          )
+          ;; 同排/同列远距跳接且直线不穿其他串组件：直接拉直
+          ((and (or (<= adu (* 0.35 mod-dx)) (<= adv (* 0.35 mod-dy)))
+                (or (null other-slabs) (not (pv:seg-hits-modules-p p1 p2 other-slabs))))
+           (setq lpts (cons p2 lpts))
+          )
+          ;; 跨排/错位/受遮挡跳接：先比选不穿其他串的 L 形拐点，若两侧皆穿则沿通道绕行！
+          (T
+           (setq c1  (list u1 v2)
+                 c2  (list u2 v1)
+                 ok1 (and (or (null route-poly) (pv:path-inside-poly-p (list p1 c1 p2) route-poly))
+                          (or (null other-slabs)
+                              (and (not (pv:seg-hits-modules-p p1 c1 other-slabs))
+                                   (not (pv:seg-hits-modules-p c1 p2 other-slabs)))))
+                 ok2 (and (or (null route-poly) (pv:path-inside-poly-p (list p1 c2 p2) route-poly))
+                          (or (null other-slabs)
+                              (and (not (pv:seg-hits-modules-p p1 c2 other-slabs))
+                                   (not (pv:seg-hits-modules-p c2 p2 other-slabs))))))
+           (cond
+             (ok1 (setq lpts (cons p2 (cons c1 lpts))))
+             (ok2 (setq lpts (cons p2 (cons c2 lpts))))
+             ((and other-slabs (or chan-us chan-vs))
+              ;; 两个直角拐点都会穿过其他串：借道最近通道/排缝做 3/4 段严格无穿串绕行
+              (setq det (pv:route-jump-avoid-slabs p1 p2 route-poly chan-us chan-vs other-slabs))
+              (if (and det (> (length det) 2))
+                (foreach dp (cdr det)
+                  (setq lpts (cons dp lpts))
+                )
+                (progn
+                  (setq lpts (cons p2 (cons c1 lpts))
+                        cross-other (1+ cross-other))
+                )
+              )
+             )
+             (T
+              (setq lpts (cons p2 (cons c1 lpts)))
+              (if (and other-slabs (pv:path-hits-modules-p (list p1 c1 p2) other-slabs))
+                (setq cross-other (1+ cross-other))
+              )
+             )
+           )
           )
         )
-        (setq lpts (cons (list u2 v2) lpts)
-              prev it)
+        (setq prev it)
       )
       (setq lpts (pv:simplify-ortho-pts (reverse lpts)))
-      (mapcar '(lambda (lp) (pv:l2w lp ang)) lpts)
+      (list (mapcar '(lambda (lp) (pv:l2w lp ang)) lpts) cross-other)
     )
   )
 )
@@ -4373,24 +4740,42 @@
   (if xd (cdr (assoc "PVHELPER" xd)) nil)
 )
 
+;; 内部辅助: 基于区域边界矩形快判 + 包围盒剪枝构造 O(1) 区域命中检测闭包（大幅提速多屋面大图扫描）
+(defun pv:make-area-bounds (bound-lpts mod-bb pad / rbb bbb mu0 mu1 mv0 mv1)
+  (setq mu0 (- (nth 0 mod-bb) pad)
+        mu1 (+ (nth 1 mod-bb) pad)
+        mv0 (- (nth 2 mod-bb) pad)
+        mv1 (+ (nth 3 mod-bb) pad)
+        rbb (if bound-lpts (pv:poly-rect-bbox bound-lpts) nil)
+        bbb (if bound-lpts (if rbb rbb (pv:pts-bbox bound-lpts)) nil))
+  (list rbb bbb mu0 mu1 mv0 mv1)
+)
+
+(defun pv:pt-in-area-fast (wpt ang bound-lpts ab / lp u v rbb bbb)
+  (setq lp  (pv:w2l wpt ang)
+        u   (car lp)
+        v   (cadr lp)
+        rbb (nth 0 ab)
+        bbb (nth 1 ab))
+  (cond
+    ;; 命中组件扩展外包盒（O(1)）
+    ((and (>= u (nth 2 ab)) (<= u (nth 3 ab)) (>= v (nth 4 ab)) (<= v (nth 5 ab))) T)
+    ;; 无多边形边界则直接返回 nil
+    ((null bound-lpts) nil)
+    ;; 矩形边界直接 O(1) 比较，免去射线法
+    (rbb (and (>= u (nth 0 rbb)) (<= u (nth 1 rbb)) (>= v (nth 2 rbb)) (<= v (nth 3 rbb))))
+    ;; 异形边界先用包围盒 O(1) 剪枝，再做精确射线法
+    ((and (>= u (nth 0 bbb)) (<= u (nth 1 bbb)) (>= v (nth 2 bbb)) (<= v (nth 3 bbb)))
+     (pv:pt-in-poly-p lp bound-lpts))
+    (T nil)
+  )
+)
+
 ;; 检测当前区域内已有的最小逆变器编号（同一屋面反复重排时自动沿用原编号如 1#INV，不乱跳号）
 (defun pv:find-existing-inv-in-area (bound-lpts mod-bb ang mod-min
-                                     / pad in-area-p ss n i e pts hit app-xd inv-nm found)
-  (setq pad (if bound-lpts (* 0.5 mod-min) (* 1.5 mod-min)))
-  (defun in-area-p (wpt / lp)
-    (setq lp (pv:w2l wpt ang))
-    (if bound-lpts
-      (or (pv:pt-in-poly-p lp bound-lpts)
-          (and (>= (car lp) (- (nth 0 mod-bb) pad))
-               (<= (car lp) (+ (nth 1 mod-bb) pad))
-               (>= (cadr lp) (- (nth 2 mod-bb) pad))
-               (<= (cadr lp) (+ (nth 3 mod-bb) pad))))
-      (and (>= (car lp) (- (nth 0 mod-bb) pad))
-           (<= (car lp) (+ (nth 1 mod-bb) pad))
-           (>= (cadr lp) (- (nth 2 mod-bb) pad))
-           (<= (cadr lp) (+ (nth 3 mod-bb) pad)))
-    )
-  )
+                                     / pad ab ss n i e pts hit app-xd inv-nm found)
+  (setq pad (if bound-lpts (* 0.5 mod-min) (* 1.5 mod-min))
+        ab  (pv:make-area-bounds bound-lpts mod-bb pad))
   (setq found nil
         ss    (ssget "_X" '((0 . "LWPOLYLINE") (8 . "PV_STRING_A,PV_STRING_B,PV_STRING_C,PV_STRING_D"))))
   (if ss
@@ -4401,7 +4786,7 @@
               pts (pv:get-lwpoly-pts e)
               hit nil)
         (foreach p pts
-          (if (and (not hit) (in-area-p p)) (setq hit T))
+          (if (and (not hit) (pv:pt-in-area-fast p ang bound-lpts ab)) (setq hit T))
         )
         (if hit
           (progn
@@ -4426,29 +4811,19 @@
   )
 )
 
-;; 只读预检当前区域内已有旧组串、汇流线与逆变器数量（用于打开 PVSTRING 面板前提示）
-;; 返回 (list str-cnt hr-cnt inv-cnt)
+;; 只读预检当前区域内已有旧组串、汇流线、逆变器数量与原起始逆变器编号（单遍扫描 + O(1) 快判）
+;; 返回 (list str-cnt hr-cnt inv-cnt first-inv-name)
 (defun pv:scan-existing-in-area (bound-lpts mod-bb ang mod-min
-                                 / pad in-area-p ss n i e ed lyr pts p hit
-                                   app-xd xd0 xd1 inv-nm str-cnt hr-cnt inv-names ref-pts rp)
-  (setq pad (if bound-lpts (* 0.5 mod-min) (* 1.5 mod-min)))
-  (defun in-area-p (wpt / lp)
-    (setq lp (pv:w2l wpt ang))
-    (if bound-lpts
-      (or (pv:pt-in-poly-p lp bound-lpts)
-          (and (>= (car lp) (- (nth 0 mod-bb) pad))
-               (<= (car lp) (+ (nth 1 mod-bb) pad))
-               (>= (cadr lp) (- (nth 2 mod-bb) pad))
-               (<= (cadr lp) (+ (nth 3 mod-bb) pad))))
-      (and (>= (car lp) (- (nth 0 mod-bb) pad))
-           (<= (car lp) (+ (nth 1 mod-bb) pad))
-           (>= (cadr lp) (- (nth 2 mod-bb) pad))
-           (<= (cadr lp) (+ (nth 3 mod-bb) pad)))
-    )
-  )
-  (setq str-cnt 0 hr-cnt 0 inv-names nil)
+                                 / pad ab ss n i e ed lyr pts p hit
+                                   app-xd xd0 xd1 inv-nm str-cnt hr-cnt inv-names str-inv-names ref-pts rp)
+  (setq pad           (if bound-lpts (* 0.5 mod-min) (* 1.5 mod-min))
+        ab            (pv:make-area-bounds bound-lpts mod-bb pad)
+        str-cnt       0
+        hr-cnt        0
+        inv-names     nil
+        str-inv-names nil)
 
-  ;; 1) 统计组串多段线与汇流线（含正/负极双图层与单线示意层），并记录归属逆变器名
+  ;; 1) 统计组串多段线与汇流线（含正/负极双图层与单线示意层），并同步记录归属逆变器名
   (setq ss (ssget "_X" '((0 . "LWPOLYLINE") (8 . "PV_STRING_A,PV_STRING_B,PV_STRING_C,PV_STRING_D,PV_INVERTER,PV_DC_POS,PV_DC_NEG,PV_INVERTER_LINE"))))
   (if ss
     (progn
@@ -4460,7 +4835,7 @@
               pts (pv:get-lwpoly-pts e)
               hit nil)
         (foreach p pts
-          (if (and (not hit) (in-area-p p)) (setq hit T))
+          (if (and (not hit) (pv:pt-in-area-fast p ang bound-lpts ab)) (setq hit T))
         )
         (if hit
           (progn
@@ -4472,8 +4847,11 @@
                 (if (and app-xd (>= (length app-xd) 6))
                   (progn
                     (setq inv-nm (cdr (nth 5 app-xd)))
-                    (if (and inv-nm (/= inv-nm "") (/= inv-nm "-") (not (member inv-nm inv-names)))
-                      (setq inv-names (cons inv-nm inv-names))
+                    (if (and inv-nm (/= inv-nm "") (/= inv-nm "-"))
+                      (progn
+                        (if (not (member inv-nm inv-names)) (setq inv-names (cons inv-nm inv-names)))
+                        (if (not (member inv-nm str-inv-names)) (setq str-inv-names (cons inv-nm str-inv-names)))
+                      )
                     )
                   )
                 )
@@ -4500,7 +4878,7 @@
               xd1     (if (and app-xd (>= (length app-xd) 2)) (cdr (nth 1 app-xd)) nil)
               hit     nil)
         (foreach rp ref-pts
-          (if (and (not hit) (in-area-p rp)) (setq hit T))
+          (if (and (not hit) (pv:pt-in-area-fast rp ang bound-lpts ab)) (setq hit T))
         )
         (if hit
           (progn
@@ -4514,14 +4892,13 @@
       )
     )
   )
-  (list str-cnt hr-cnt (length inv-names))
+  (list str-cnt hr-cnt (length inv-names)
+        (if str-inv-names (car (pv:merge-sort str-inv-names 'pv:natural-lt)) nil))
 )
 
-;; 仅清除当前区域内已有的组串线、正负极与编号标注、逆变器图标、汇流线与分区概览框（不影响其他分区）
-;; 修复: 1) 居中文字同时检查组码11/10  2) 多段线全顶点检测  3) 按 XDATA 归属逆变器名精准清外墙逆变器
-;;       4) 同步清理分区概览框与文字    5) 检测锁定图层并命令行提醒
+;; 仅清除当前区域内已有的组串线、正负极与编号标注、逆变器图标、汇流线与分区概览框（O(1) 包围盒快判提速）
 (defun pv:clear-strings-in-area (bound-lpts mod-bb ang mod-min mod-dy mark-r
-                                 / pad in-area-p in-note-area-p locked-lyrs lyr-nm tbl
+                                 / pad ab in-area-p in-note-area-p locked-lyrs lyr-nm tbl
                                    ss n i e ed lyr pts hit app-xd xd0 xd1 inv-nm
                                    del-inv-pts del-inv-names ref-pts rp near-del
                                    txt-val cnt del-ok)
@@ -4541,21 +4918,11 @@
     )
   )
 
-  (setq pad (if bound-lpts (* 0.5 mod-min) (* 1.5 mod-min)))
+  (setq pad (if bound-lpts (* 0.5 mod-min) (* 1.5 mod-min))
+        ab  (pv:make-area-bounds bound-lpts mod-bb pad))
 
-  (defun in-area-p (wpt / lp)
-    (setq lp (pv:w2l wpt ang))
-    (if bound-lpts
-      (or (pv:pt-in-poly-p lp bound-lpts)
-          (and (>= (car lp) (- (nth 0 mod-bb) pad))
-               (<= (car lp) (+ (nth 1 mod-bb) pad))
-               (>= (cadr lp) (- (nth 2 mod-bb) pad))
-               (<= (cadr lp) (+ (nth 3 mod-bb) pad))))
-      (and (>= (car lp) (- (nth 0 mod-bb) pad))
-           (<= (car lp) (+ (nth 1 mod-bb) pad))
-           (>= (cadr lp) (- (nth 2 mod-bb) pad))
-           (<= (cadr lp) (+ (nth 3 mod-bb) pad)))
-    )
+  (defun in-area-p (wpt)
+    (pv:pt-in-area-fast wpt ang bound-lpts ab)
   )
 
   ;; 分区概览框位于组件区上方 0.8*mod-dy 处，单独扩展上方检测区以兼容旧版无 XDATA 的概览框
@@ -4784,55 +5151,19 @@
        (<= (nth 3 m1) (+ (nth 3 m2) 150.0)))
 )
 
-;; 在不增加跨通道与折回的前提下，自动调整单串起串方向，使起串点(+)尽量靠近该串所属逆变器 inv-l
-;; 同时次优先级使首尾两端总距更近（例如 U 形回线自动把 +/- 双端都面向逆变器一侧！）
-(defun pv:orient-string-toward-inv (smods inv-l mod-dx mod-dy
-                                    / base-m s-rows s-cols cands c r-ord c-ord s1
-                                      best-s best-m best-d1 best-ds cand cm p1 p2 d1 d2 ds
-                                      better-wire same-wire)
+;; 极速单串起串方向调整：保持已优化的紧凑串形绝不破坏，只比选正向 vs 反向，使起串点(+)更靠近逆变器（提速 9 倍）
+(defun pv:orient-string-toward-inv (smods inv-l mod-dx mod-dy / p1 p2 d1 d2)
   (if (or (null inv-l) (<= (length smods) 1))
     smods
     (progn
-      (setq base-m (pv:string-wire-metrics smods mod-dx mod-dy)
-            s-rows (pv:group-smods-axis smods (* 0.45 mod-dy) T)
-            s-cols (pv:group-smods-axis smods (* 0.45 mod-dx) nil)
-            cands  (list smods (reverse smods)))
-      (foreach c '("NW" "NE" "SW" "SE")
-        (setq r-ord (if (or (= c "SW") (= c "SE")) (reverse s-rows) s-rows)
-              s1    (pv:stitch-groups-nearest r-ord (or (= c "NE") (= c "SE")))
-              cands (cons s1 (cons (reverse s1) cands)))
-        (setq c-ord (if (or (= c "NE") (= c "SE")) (reverse s-cols) s-cols)
-              s1    (pv:stitch-groups-nearest c-ord (or (= c "SW") (= c "SE")))
-              cands (cons s1 (cons (reverse s1) cands)))
+      (setq p1 (car smods)
+            p2 (last smods)
+            d1 (+ (abs (- (nth 3 p1) (car inv-l))) (abs (- (nth 4 p1) (cadr inv-l))))
+            d2 (+ (abs (- (nth 3 p2) (car inv-l))) (abs (- (nth 4 p2) (cadr inv-l)))))
+      (if (< (+ d2 10.0) d1)
+        (reverse smods)
+        smods
       )
-      (setq best-s  smods
-            best-m  base-m
-            p1      (car smods)
-            p2      (last smods)
-            best-d1 (+ (abs (- (nth 3 p1) (car inv-l))) (abs (- (nth 4 p1) (cadr inv-l))))
-            best-ds (+ best-d1 (* 0.35 (+ (abs (- (nth 3 p2) (car inv-l))) (abs (- (nth 4 p2) (cadr inv-l)))))))
-
-      (foreach cand cands
-        (setq cm (pv:string-wire-metrics cand mod-dx mod-dy))
-        (if (pv:metric-not-worse-p cm best-m)
-          (progn
-            (setq p1 (car cand)
-                  p2 (last cand)
-                  d1 (+ (abs (- (nth 3 p1) (car inv-l))) (abs (- (nth 4 p1) (cadr inv-l))))
-                  d2 (+ (abs (- (nth 3 p2) (car inv-l))) (abs (- (nth 4 p2) (cadr inv-l))))
-                  ds (+ d1 (* 0.35 d2))
-                  better-wire (pv:metric-better-p cm best-m)
-                  same-wire   (and (not better-wire) (not (pv:metric-better-p best-m cm))))
-            (if (or better-wire
-                    (and same-wire
-                         (or (< (+ d1 10.0) best-d1)
-                             (and (< (abs (- d1 best-d1)) 10.0) (< (+ ds 10.0) best-ds)))))
-              (setq best-s cand best-m cm best-d1 d1 best-ds ds)
-            )
-          )
-        )
-      )
-      best-s
     )
   )
 )
@@ -6856,6 +7187,7 @@
                      slot b-off off-pos off-neg max-req-half t-u-pos t-u-neg term-pos term-neg
                      res-pos res-neg c-pos c-neg route-pos route-neg best-route route-w
                      all-hr-routes fb-cnt comp-ok-cnt comp-tot-cnt max-cables tray-info actual-calc-items calc-ins-pt calc-params
+                     str-slabs-all cur-other-slabs flat-s-idx ortho-res str-cross-other-cnt str-cross-sids s-row s-it g-s s-has-jump s-prev s-cur
                      jinfo jump-len-m jump-cnt ded-pos-m ded-neg-m
                      plan-pos-m plan-neg-m lead-pos-m lead-neg-m lead-tot-m
                      vdrop-pct max-vdrop inv-max-vd over-vd-list vd-item v6-pct
@@ -6910,7 +7242,7 @@
 
       (princ (strcat "\n共选中 " (itoa n) " 块光伏组件 (基准角 " (rtos (* ang (/ 180.0 pi)) 2 1) "°)。"))
 
-      ;; 1. 归行、识别区域边界与通道中心线（含净半宽），并弹出可视化配置面板
+      ;; 1. 归行、单遍复用组件坐标（免重复 entget）、识别区域边界与通道中心线
       (setq rows       (pv:group-modules-to-rows blk-list ang row-tol)
             bound-lpts (pv:find-enclosing-boundary blk-list ang)
             aisles     (pv:detect-aisles rows mod-dx mod-dy)
@@ -6918,8 +7250,13 @@
             aisle-vs   (nth 1 aisles)
             aisle-u-hw (nth 2 aisles)
             aisle-v-hw (nth 3 aisles)
-            mod-lpts   (mapcar '(lambda (e) (pv:w2l (cdr (assoc 10 (entget e))) ang)) blk-list)
-            mod-bb     (pv:pts-bbox mod-lpts))
+            mod-lpts   nil)
+      (foreach s-row rows
+        (foreach s-it s-row
+          (setq mod-lpts (cons (list (nth 3 s-it) (nth 4 s-it)) mod-lpts))
+        )
+      )
+      (setq mod-bb (pv:pts-bbox mod-lpts))
 
       (if bound-lpts
         (progn
@@ -6937,13 +7274,13 @@
       )
       (setq mod-slabs (pv:build-mod-slabs rows mod-dx mod-dy))
 
-      ;; 检测本区是否已有旧组串/汇流线/逆变器：同一屋面重排自动沿用原起始逆变器编号并提前提示
-      (setq existing-inv   (pv:find-existing-inv-in-area bound-lpts mod-bb ang mod-min)
-            init-inv-start (if existing-inv existing-inv *PV-INV-NAME*)
-            pre-scan       (pv:scan-existing-in-area bound-lpts mod-bb ang mod-min)
+      ;; 单遍预检本区已有旧组串/汇流线/逆变器与原起始编号（省去全图重复扫描）
+      (setq pre-scan       (pv:scan-existing-in-area bound-lpts mod-bb ang mod-min)
             pre-str-c      (nth 0 pre-scan)
             pre-hr-c       (nth 1 pre-scan)
-            pre-inv-c      (nth 2 pre-scan))
+            pre-inv-c      (nth 2 pre-scan)
+            existing-inv   (nth 3 pre-scan)
+            init-inv-start (if existing-inv existing-inv *PV-INV-NAME*))
       (if (> (+ pre-str-c pre-hr-c pre-inv-c) 0)
         (princ (strcat "\n[预检] 本区检测到已有旧组串 " (itoa pre-str-c) " 串 / 汇流线 " (itoa pre-hr-c)
                        " 条 / 逆变器 " (itoa pre-inv-c) " 台，面板将默认勾选【重排前清除本区旧逆变器及接线】。"))
@@ -7163,10 +7500,12 @@
                 inv-reports       nil
                 all-hr-routes     nil
                 actual-calc-items nil
-                fb-cnt            0
-                comp-ok-cnt       0
-                comp-tot-cnt      0
-                max-vdrop         0.0
+                fb-cnt              0
+                comp-ok-cnt         0
+                comp-tot-cnt        0
+                str-cross-other-cnt 0
+                str-cross-sids      nil
+                max-vdrop           0.0
                 over-vd-list      nil
                 ded-pos-m         (/ (max 0.0 (- *PV-CABLE-POS* (* 0.5 *PV-CABLE-BEND*))) 1000.0)
                 ded-neg-m         (/ (max 0.0 (- *PV-CABLE-NEG* (* 0.5 *PV-CABLE-BEND*))) 1000.0)
@@ -7175,6 +7514,16 @@
           (if clear-str-p
             (setq cleared-cnt (pv:clear-strings-in-area bound-lpts mod-bb ang mod-min mod-dy mark-r))
           )
+
+          ;; 预先为每条组串生成精简矩形块列表（仅当某串存在跳接时用于避让其余串的组件，零多余开销）
+          (setq str-slabs-all nil flat-s-idx 0)
+          (foreach g-s inv-groups
+            (foreach smods g-s
+              (setq str-slabs-all (cons (cons flat-s-idx (pv:build-single-str-slabs smods mod-dx mod-dy)) str-slabs-all)
+                    flat-s-idx    (1+ flat-s-idx))
+            )
+          )
+          (setq str-slabs-all (reverse str-slabs-all))
 
           (while (< k inv-cnt)
             (setq cur-plan      (nth k inv-plan)
@@ -7212,17 +7561,48 @@
             )
 
             (foreach smods cur-grp
-              ;; 在不增加折回与跨通道的前提下，调整单串起串点(+)尽量贴近本台逆变器以缩短汇流距离
+              ;; 极速单串朝向调整（正向 vs 反向，保持紧致块形同时让 + 极更靠近逆变器）
               (if inv-l
                 (setq smods (pv:orient-string-toward-inv smods inv-l mod-dx mod-dy))
               )
-              (setq ;; 跨排/跨通道跳接自动走直角正交线，避免斜拉长线
-                    pts          (pv:orthogonalize-string-pts smods ang mod-dx mod-dy route-poly)
+              ;; 仅当本串存在非紧邻跳接时，汇总其余各串矩形块用于避让，常规连续串零开销
+              (setq s-has-jump nil cur-other-slabs nil)
+              (if (> (length smods) 1)
+                (progn
+                  (setq s-prev (car smods))
+                  (foreach s-cur (cdr smods)
+                    (if (and (not s-has-jump)
+                             (or (> (abs (- (nth 3 s-cur) (nth 3 s-prev))) (* 1.15 mod-dx))
+                                 (> (abs (- (nth 4 s-cur) (nth 4 s-prev))) (* 1.15 mod-dy))
+                                 (and (> (abs (- (nth 3 s-cur) (nth 3 s-prev))) (* 0.35 mod-dx))
+                                      (> (abs (- (nth 4 s-cur) (nth 4 s-prev))) (* 0.35 mod-dy)))))
+                      (setq s-has-jump T)
+                    )
+                    (setq s-prev s-cur)
+                  )
+                )
+              )
+              (if s-has-jump
+                (foreach s-it str-slabs-all
+                  (if (/= (car s-it) global-s-idx)
+                    (foreach s-row (cdr s-it)
+                      (setq cur-other-slabs (cons s-row cur-other-slabs))
+                    )
+                  )
+                )
+              )
+              (setq ;; 跨排/跨通道跳接自动走直角正交线，并避让其他组串的组件
+                    ortho-res    (pv:orthogonalize-string-pts smods ang mod-dx mod-dy route-poly cur-other-slabs chan-us chan-vs)
+                    pts          (car ortho-res)
                     lyr          (pv:string-layer global-s-idx)
                     sid          (if (= id-mode "I")
                                    (strcat cur-inv-name "-" (pv:pad-int (1+ local-s-idx) 2))
-                                   (pv:format-id parsed-id global-s-idx))
-                    lbl-str      (strcat sid " (" (itoa (length smods)) "块)")
+                                   (pv:format-id parsed-id global-s-idx)))
+              (if (> (cadr ortho-res) 0)
+                (setq str-cross-other-cnt (+ str-cross-other-cnt (cadr ortho-res))
+                      str-cross-sids      (cons sid str-cross-sids))
+              )
+              (setq lbl-str      (strcat sid " (" (itoa (length smods)) "块)")
                     p-start      (list (nth 1 (car smods)) (nth 2 (car smods)))
                     p-end        (list (nth 1 (last smods)) (nth 2 (last smods)))
                     start-l      (list (nth 3 (car smods)) (nth 4 (car smods)))
@@ -7462,6 +7842,10 @@
               )
             )
           )
+          (princ (strcat "\n  [组串校核] 跨串穿行跳线: " (itoa str-cross-other-cnt) " 处"
+                         (if (= str-cross-other-cnt 0)
+                           "（全部组串走线均未穿过其他组串组件）"
+                           "（孤立跨区跳接，可按需微调对应组串）")))
           (if (> comp-tot-cnt 0)
             (princ (strcat "\n  [通道校核] " (itoa comp-ok-cnt) "/" (itoa comp-tot-cnt)
                            " 根汇流线已严格沿通道/排缝走线"
